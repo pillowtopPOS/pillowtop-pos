@@ -114,6 +114,7 @@ import {
 } from "@/lib/journeys/pickup";
 import { OVERDUE_FULFILLMENTS_CHANGED_EVENT } from "@/lib/pickup/useOverdueFulfillments";
 import Modal from "@/components/Modal";
+import AddressFinder from "@/components/AddressFinder";
 import ConfirmModal from "@/components/ConfirmModal";
 import RecordRefundModal from "@/components/RecordRefundModal";
 import ProductPicker, { type ProductSelection } from "@/components/ProductPicker";
@@ -3455,23 +3456,38 @@ export default function JourneyWorkspace({
                           className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                         />
                       )}
-                      <input
+                      <AddressFinder
                         value={shipToNew.street}
-                        onChange={(e) => setShipToNew((a) => ({ ...a, street: e.target.value }))}
+                        onChange={(v) => setShipToNew((a) => ({ ...a, street: v }))}
+                        onFill={(p) =>
+                          setShipToNew((a) => ({
+                            ...a,
+                            street: p.street,
+                            city: p.city,
+                            state: p.state,
+                            zip: p.zip,
+                          }))
+                        }
+                        line2={shipToNew.line2}
+                        city={shipToNew.city}
+                        state={shipToNew.state}
+                        zip={shipToNew.zip}
+                        inputClassName="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                         placeholder="Street address"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                      />
-                      <input
-                        value={shipToNew.line2}
-                        onChange={(e) => setShipToNew((a) => ({ ...a, line2: e.target.value }))}
-                        placeholder="Address Line 2 (optional)"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                      />
-                      <div className="grid grid-cols-3 gap-2">
-                        <input value={shipToNew.city} onChange={(e) => setShipToNew((a) => ({ ...a, city: e.target.value }))} placeholder="City" className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
-                        <input value={shipToNew.state} onChange={(e) => setShipToNew((a) => ({ ...a, state: e.target.value }))} placeholder="State" className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
-                        <input value={shipToNew.zip} onChange={(e) => setShipToNew((a) => ({ ...a, zip: e.target.value }))} placeholder="ZIP" className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
-                      </div>
+                        contentClassName="space-y-2"
+                      >
+                        <input
+                          value={shipToNew.line2}
+                          onChange={(e) => setShipToNew((a) => ({ ...a, line2: e.target.value }))}
+                          placeholder="Address Line 2 (optional)"
+                          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                        />
+                        <div className="grid grid-cols-3 gap-2">
+                          <input value={shipToNew.city} onChange={(e) => setShipToNew((a) => ({ ...a, city: e.target.value }))} placeholder="City" className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
+                          <input value={shipToNew.state} onChange={(e) => setShipToNew((a) => ({ ...a, state: e.target.value }))} placeholder="State" className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
+                          <input value={shipToNew.zip} onChange={(e) => setShipToNew((a) => ({ ...a, zip: e.target.value }))} placeholder="ZIP" className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
+                        </div>
+                      </AddressFinder>
                     </div>
                   )}
                   {panelError && (

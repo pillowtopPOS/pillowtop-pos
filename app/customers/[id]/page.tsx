@@ -35,6 +35,7 @@ import { formatPhone, formatPhoneAsYouType } from "@/lib/format/phone";
 import { REFERRAL_SOURCES } from "@/lib/customers/referralSources";
 import MergeCustomerModal from "@/components/customers/MergeCustomerModal";
 import ConfirmModal from "@/components/ConfirmModal";
+import AddressFinder from "@/components/AddressFinder";
 
 const MERGE_ROLES = ["owner", "admin", "manager"];
 
@@ -679,42 +680,54 @@ export default function CustomerDetailPage() {
             for new orders. Saved addresses are chosen per order in the
             Addresses section.
           </p>
-          <div>
-            <label className={labelCls}>Street address</label>
-            <input
-              value={form.streetAddress}
-              onChange={(e) => set("streetAddress", e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          <div className="mt-3">
-            <label className={labelCls}>Address Line 2</label>
-            <input
-              value={form.streetAddressLine2}
-              onChange={(e) => set("streetAddressLine2", e.target.value)}
-              className={inputCls}
-            />
-          </div>
-          <div className="mt-3 grid grid-cols-3 gap-3">
-            <input
-              placeholder="City"
-              value={form.city}
-              onChange={(e) => set("city", e.target.value)}
-              className={inputCls}
-            />
-            <input
-              placeholder="State"
-              value={form.state}
-              onChange={(e) => set("state", e.target.value)}
-              className={inputCls}
-            />
-            <input
-              placeholder="ZIP"
-              value={form.zipCode}
-              onChange={(e) => set("zipCode", e.target.value)}
-              className={inputCls}
-            />
-          </div>
+          <AddressFinder
+            value={form.streetAddress}
+            onChange={(v) => set("streetAddress", v)}
+            onFill={(p) => {
+              setForm((f) =>
+                f
+                  ? { ...f, streetAddress: p.street, city: p.city, state: p.state, zipCode: p.zip }
+                  : f
+              );
+              setNotice(null);
+              setSaveError(null);
+            }}
+            line2={form.streetAddressLine2}
+            city={form.city}
+            state={form.state}
+            zip={form.zipCode}
+            inputClassName={inputCls}
+            label={<label className={labelCls}>Street address</label>}
+          >
+            <div className="mt-3">
+              <label className={labelCls}>Address Line 2</label>
+              <input
+                value={form.streetAddressLine2}
+                onChange={(e) => set("streetAddressLine2", e.target.value)}
+                className={inputCls}
+              />
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-3">
+              <input
+                placeholder="City"
+                value={form.city}
+                onChange={(e) => set("city", e.target.value)}
+                className={inputCls}
+              />
+              <input
+                placeholder="State"
+                value={form.state}
+                onChange={(e) => set("state", e.target.value)}
+                className={inputCls}
+              />
+              <input
+                placeholder="ZIP"
+                value={form.zipCode}
+                onChange={(e) => set("zipCode", e.target.value)}
+                className={inputCls}
+              />
+            </div>
+          </AddressFinder>
         </Section>
 
         <Section title="Addresses">
@@ -794,48 +807,61 @@ export default function CustomerDetailPage() {
                   placeholder="Label (optional, e.g. Cabin)"
                   className={inputCls}
                 />
-                <input
+                <AddressFinder
                   value={savedAddressForm.street}
-                  onChange={(e) =>
-                    setSavedAddressForm({ ...savedAddressForm, street: e.target.value })
+                  onChange={(v) => setSavedAddressForm({ ...savedAddressForm, street: v })}
+                  onFill={(p) =>
+                    setSavedAddressForm({
+                      ...savedAddressForm,
+                      street: p.street,
+                      city: p.city,
+                      state: p.state,
+                      zip: p.zip,
+                    })
                   }
+                  line2={savedAddressForm.line2}
+                  city={savedAddressForm.city}
+                  state={savedAddressForm.state}
+                  zip={savedAddressForm.zip}
+                  inputClassName={inputCls}
                   placeholder="Street address"
-                  className={inputCls}
-                />
-                <input
-                  value={savedAddressForm.line2}
-                  onChange={(e) =>
-                    setSavedAddressForm({ ...savedAddressForm, line2: e.target.value })
-                  }
-                  placeholder="Address Line 2 (optional)"
-                  className={inputCls}
-                />
-                <div className="grid grid-cols-3 gap-3">
+                  contentClassName="space-y-3"
+                >
                   <input
-                    placeholder="City"
-                    value={savedAddressForm.city}
+                    value={savedAddressForm.line2}
                     onChange={(e) =>
-                      setSavedAddressForm({ ...savedAddressForm, city: e.target.value })
+                      setSavedAddressForm({ ...savedAddressForm, line2: e.target.value })
                     }
+                    placeholder="Address Line 2 (optional)"
                     className={inputCls}
                   />
-                  <input
-                    placeholder="State"
-                    value={savedAddressForm.state}
-                    onChange={(e) =>
-                      setSavedAddressForm({ ...savedAddressForm, state: e.target.value })
-                    }
-                    className={inputCls}
-                  />
-                  <input
-                    placeholder="ZIP"
-                    value={savedAddressForm.zip}
-                    onChange={(e) =>
-                      setSavedAddressForm({ ...savedAddressForm, zip: e.target.value })
-                    }
-                    className={inputCls}
-                  />
-                </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <input
+                      placeholder="City"
+                      value={savedAddressForm.city}
+                      onChange={(e) =>
+                        setSavedAddressForm({ ...savedAddressForm, city: e.target.value })
+                      }
+                      className={inputCls}
+                    />
+                    <input
+                      placeholder="State"
+                      value={savedAddressForm.state}
+                      onChange={(e) =>
+                        setSavedAddressForm({ ...savedAddressForm, state: e.target.value })
+                      }
+                      className={inputCls}
+                    />
+                    <input
+                      placeholder="ZIP"
+                      value={savedAddressForm.zip}
+                      onChange={(e) =>
+                        setSavedAddressForm({ ...savedAddressForm, zip: e.target.value })
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                </AddressFinder>
               </div>
               <div className="mt-3 flex items-center justify-end gap-2">
                 {savedAddressError && (

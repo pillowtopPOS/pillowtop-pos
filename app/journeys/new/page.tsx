@@ -46,6 +46,7 @@ import {
   type CustomerListItem,
 } from "@/lib/customers/api";
 import { formatShipToLine } from "@/lib/customers/shipTo";
+import AddressFinder from "@/components/AddressFinder";
 
 const PAYMENT_METHODS = [
   "Credit card",
@@ -1463,28 +1464,43 @@ export default function NewJourneyPage() {
               </div>
             ) : (
               <>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700">Street address</label>
-                  <input
-                    value={customer.streetAddress}
-                    onChange={(e) => setCustomer((c) => ({ ...c, streetAddress: e.target.value }))}
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-700">Address Line 2</label>
-                  <input
-                    value={customer.streetAddressLine2}
-                    onChange={(e) => setCustomer((c) => ({ ...c, streetAddressLine2: e.target.value }))}
-                    placeholder="Apartment, suite, etc. (optional)"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="grid grid-cols-3 gap-3">
-                  <input placeholder="City" value={customer.city} onChange={(e) => setCustomer((c) => ({ ...c, city: e.target.value }))} className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
-                  <input placeholder="State" value={customer.state} onChange={(e) => setCustomer((c) => ({ ...c, state: e.target.value }))} className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
-                  <input placeholder="ZIP" value={customer.zipCode} onChange={(e) => setCustomer((c) => ({ ...c, zipCode: e.target.value }))} className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
-                </div>
+                <AddressFinder
+                  value={customer.streetAddress}
+                  onChange={(v) => setCustomer((c) => ({ ...c, streetAddress: v }))}
+                  onFill={(p) =>
+                    setCustomer((c) => ({
+                      ...c,
+                      streetAddress: p.street,
+                      city: p.city,
+                      state: p.state,
+                      zipCode: p.zip,
+                    }))
+                  }
+                  line2={customer.streetAddressLine2}
+                  city={customer.city}
+                  state={customer.state}
+                  zip={customer.zipCode}
+                  inputClassName="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                  contentClassName="space-y-4"
+                  label={
+                    <label className="block text-sm font-medium text-slate-700">Street address</label>
+                  }
+                >
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700">Address Line 2</label>
+                    <input
+                      value={customer.streetAddressLine2}
+                      onChange={(e) => setCustomer((c) => ({ ...c, streetAddressLine2: e.target.value }))}
+                      placeholder="Apartment, suite, etc. (optional)"
+                      className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <input placeholder="City" value={customer.city} onChange={(e) => setCustomer((c) => ({ ...c, city: e.target.value }))} className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
+                    <input placeholder="State" value={customer.state} onChange={(e) => setCustomer((c) => ({ ...c, state: e.target.value }))} className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
+                    <input placeholder="ZIP" value={customer.zipCode} onChange={(e) => setCustomer((c) => ({ ...c, zipCode: e.target.value }))} className="rounded-md border border-slate-300 px-3 py-2 text-sm" />
+                  </div>
+                </AddressFinder>
                 {selectedCustomer && selectedAddressDirty && (
                   <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700">
                     This also changes the address on this customer&apos;s earlier orders.
@@ -1855,48 +1871,61 @@ export default function NewJourneyPage() {
                         placeholder="Label (optional, e.g. Cabin)"
                         className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                       />
-                      <input
+                      <AddressFinder
                         value={shipToNew.street}
-                        onChange={(e) =>
-                          setShipToNew((a) => ({ ...a, street: e.target.value }))
+                        onChange={(v) => setShipToNew((a) => ({ ...a, street: v }))}
+                        onFill={(p) =>
+                          setShipToNew((a) => ({
+                            ...a,
+                            street: p.street,
+                            city: p.city,
+                            state: p.state,
+                            zip: p.zip,
+                          }))
                         }
+                        line2={shipToNew.line2}
+                        city={shipToNew.city}
+                        state={shipToNew.state}
+                        zip={shipToNew.zip}
+                        inputClassName="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                         placeholder="Street address"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                      />
-                      <input
-                        value={shipToNew.line2}
-                        onChange={(e) =>
-                          setShipToNew((a) => ({ ...a, line2: e.target.value }))
-                        }
-                        placeholder="Address Line 2 (optional)"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                      />
-                      <div className="grid grid-cols-3 gap-2">
+                        contentClassName="space-y-2"
+                      >
                         <input
-                          placeholder="City"
-                          value={shipToNew.city}
+                          value={shipToNew.line2}
                           onChange={(e) =>
-                            setShipToNew((a) => ({ ...a, city: e.target.value }))
+                            setShipToNew((a) => ({ ...a, line2: e.target.value }))
                           }
-                          className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                          placeholder="Address Line 2 (optional)"
+                          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                         />
-                        <input
-                          placeholder="State"
-                          value={shipToNew.state}
-                          onChange={(e) =>
-                            setShipToNew((a) => ({ ...a, state: e.target.value }))
-                          }
-                          className="rounded-md border border-slate-300 px-3 py-2 text-sm"
-                        />
-                        <input
-                          placeholder="ZIP"
-                          value={shipToNew.zip}
-                          onChange={(e) =>
-                            setShipToNew((a) => ({ ...a, zip: e.target.value }))
-                          }
-                          className="rounded-md border border-slate-300 px-3 py-2 text-sm"
-                        />
-                      </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            placeholder="City"
+                            value={shipToNew.city}
+                            onChange={(e) =>
+                              setShipToNew((a) => ({ ...a, city: e.target.value }))
+                            }
+                            className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                          />
+                          <input
+                            placeholder="State"
+                            value={shipToNew.state}
+                            onChange={(e) =>
+                              setShipToNew((a) => ({ ...a, state: e.target.value }))
+                            }
+                            className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                          />
+                          <input
+                            placeholder="ZIP"
+                            value={shipToNew.zip}
+                            onChange={(e) =>
+                              setShipToNew((a) => ({ ...a, zip: e.target.value }))
+                            }
+                            className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                          />
+                        </div>
+                      </AddressFinder>
                     </div>
                   )}
                 </div>
