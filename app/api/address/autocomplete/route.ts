@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { autocompleteAddress } from "@/lib/address/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  autocompleteAddress,
+  createAddressDeps,
+  lookupCallerCompany,
+} from "@/lib/address/server";
 
 export async function POST(request: NextRequest) {
   const supabase = createClient();
@@ -26,10 +31,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Input too long" }, { status: 400 });
   }
 
+  const admin = createAdminClient();
+  const companyId = await lookupCallerCompany(admin, user.id).catch(() => null);
+  const deps = createAddressDeps({ userClient: supabase, adminClient: admin, companyId });
+
   const result = await autocompleteAddress(
     user.id,
     input,
-    typeof sessionToken === "string" && sessionToken ? sessionToken : null
+    typeof sessionToken === "string" && sessionToken ? sessionToken : null,
+    deps
   );
   return NextResponse.json(result.body, { status: result.status });
 }

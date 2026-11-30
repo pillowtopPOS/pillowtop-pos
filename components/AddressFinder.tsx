@@ -184,7 +184,7 @@ export default function AddressFinder({
       return;
     }
     const input = next;
-    debounceRef.current = setTimeout(() => fetchSuggestions(input), 300);
+    debounceRef.current = setTimeout(() => fetchSuggestions(input), 150);
   }
 
   async function validateNow(street: string, vLine2: string, vCity: string, vState: string, vZip: string) {

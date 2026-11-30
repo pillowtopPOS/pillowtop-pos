@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { validateAddress } from "@/lib/address/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { validateAddress, createAddressDeps, lookupCallerCompany } from "@/lib/address/server";
 
 export async function POST(request: NextRequest) {
   const supabase = createClient();
@@ -33,6 +34,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Input too long" }, { status: 400 });
   }
 
-  const result = await validateAddress(user.id, fields);
+  const admin = createAdminClient();
+  const companyId = await lookupCallerCompany(admin, user.id).catch(() => null);
+  const deps = createAddressDeps({ userClient: supabase, adminClient: admin, companyId });
+
+  const result = await validateAddress(user.id, fields, deps);
   return NextResponse.json(result.body, { status: result.status });
 }

@@ -13,6 +13,10 @@ import {
   validateAddress,
   mapValidationVerdict,
   resetRateLimits,
+  createAddressDeps,
+  resetBoundsCache,
+  resetAutocompleteCache,
+  type AddressDeps,
 } from "../lib/address/server";
 
 let failures = 0;
@@ -304,6 +308,456 @@ async function main() {
   for (let i = 0; i < 60; i++) await autocompleteAddress("u-t1", "abc", null);
   const otherUser = await autocompleteAddress("u-t2", "abc", null);
   check("other user not throttled", otherUser.status === 200, `got ${otherUser.status}`);
+
+
+  // ==========================================================================
+  // A2: address memory, usage meter, bounds bias, response cache
+  // ==========================================================================
+
+  function makeDeps(overrides: Partial<AddressDeps> = {}): {
+    deps: AddressDeps;
+    callsLog: string[];
+    memoryWrites: any[];
+    usageBumps: string[];
+  } {
+    const callsLog: string[] = [];
+    const memoryWrites: any[] = [];
+    const usageBumps: string[] = [];
+    const deps: AddressDeps = {
+      getMemory: async () => {
+        callsLog.push("getMemory");
+        return null;
+      },
+      recordMemory: async (row) => {
+        callsLog.push("recordMemory");
+        memoryWrites.push(row);
+      },
+      bumpUsage: async (service) => {
+        callsLog.push("bumpUsage");
+        usageBumps.push(service);
+      },
+      getBounds: async () => {
+        callsLog.push("getBounds");
+        return null;
+      },
+      companyId: "co-test",
+      ...overrides,
+    };
+    return { deps, callsLog, memoryWrites, usageBumps };
+  }
+
+  // ---- validate: cache hit skips Google and returns cached true ----
+  resetRateLimits();
+  resetAutocompleteCache();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getMemory: async () => ({ fresh: true, status: "COMPLETE", match_type: "exact" }),
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: {}, address: {} } } });
+    const rr = await validateAddress("u-a2", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    check(
+      "validate memory cache hit returns cached true",
+      rr.body.cached === true && rr.body.status === "COMPLETE",
+      JSON.stringify(rr.body)
+    );
+    check("validate cache hit skips google", calls.filter((c) => c.url.includes("validateAddress")).length === 0, `${calls.length} calls`);
+  }
+
+  // ---- validate: stale memory calls Google ----
+  resetRateLimits();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getMemory: async () => ({ fresh: false, status: "COMPLETE", match_type: "exact" }),
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: { addressComplete: true }, address: {} } } });
+    const rr = await validateAddress("u-a2", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    check("stale memory falls through to google", rr.body.status === "COMPLETE" && !("cached" in rr.body), JSON.stringify(rr.body));
+    check("stale memory did call google", calls.some((c) => c.url.includes("validateAddress")));
+  }
+
+  // ---- validate: null status memory (line2-blind match) calls Google ----
+  resetRateLimits();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getMemory: async () => ({ fresh: false, status: null, match_type: "no_line2" }),
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: { addressComplete: true }, address: {} } } });
+    await validateAddress("u-a2", { street: "1 Main St", line2: "Apt 4", city: "Denver", state: "CO", zip: "80000" }, deps);
+    check("null-status memory falls through to google", calls.some((c) => c.url.includes("validateAddress")));
+  }
+
+  // ---- validate: memory lookup error falls through to Google ----
+  resetRateLimits();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getMemory: async () => {
+        throw new Error("database down");
+      },
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: { addressComplete: true }, address: {} } } });
+    const rr = await validateAddress("u-a2", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    check("memory error falls through to google", rr.body.status === "COMPLETE" && calls.some((c) => c.url.includes("validateAddress")), JSON.stringify(rr.body));
+  }
+
+  // ---- validate: success writes memory with status and bumps usage ----
+  resetRateLimits();
+  resetCalls();
+  {
+    const { deps, memoryWrites, usageBumps } = makeDeps();
+    handler = () => ({
+      status: 200,
+      body: { result: { verdict: { addressComplete: false }, address: { missingComponentTypes: ["subpremise"] } } },
+    });
+    await validateAddress("u-a2", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    const w = memoryWrites[0];
+    check(
+      "validate writes memory with status",
+      !!w && w.status === "MISSING_UNIT" && w.street === "1 Main St" && w.placeId === null && w.lat === null,
+      JSON.stringify(w)
+    );
+    check("validate bumps usage", usageBumps.includes("validate"), usageBumps.join(","));
+  }
+
+  // ---- validate: memory write failure never changes the response ----
+  resetRateLimits();
+  {
+    const { deps } = makeDeps({
+      recordMemory: async () => {
+        throw new Error("write failed");
+      },
+      bumpUsage: async () => {
+        throw new Error("bump failed");
+      },
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: { addressComplete: true }, address: {} } } });
+    const rr = await validateAddress("u-a2", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    check("memory write failure does not change validate response", rr.status === 200 && rr.body.status === "COMPLETE", JSON.stringify(rr.body));
+  }
+
+  // ---- details: stores coordinates, county and place id, status null ----
+  resetRateLimits();
+  {
+    const { deps, memoryWrites, usageBumps } = makeDeps();
+    handler = () => ({
+      status: 200,
+      body: {
+        addressComponents: [
+          { longText: "1600", types: ["street_number"] },
+          { longText: "Amphitheatre Parkway", types: ["route"] },
+          { longText: "Mountain View", types: ["locality"] },
+          { longText: "Santa Clara County", types: ["administrative_area_level_2"] },
+          { longText: "California", shortText: "CA", types: ["administrative_area_level_1"] },
+          { longText: "94043", types: ["postal_code"] },
+        ],
+        location: { latitude: 37.422, longitude: -122.084 },
+      },
+    });
+    await addressDetails("u-a2", "p1", "tok", deps);
+    const w = memoryWrites[0];
+    check(
+      "details writes memory with coordinates and county",
+      !!w &&
+        w.lat === 37.422 &&
+        w.lng === -122.084 &&
+        w.county === "Santa Clara County" &&
+        w.placeId === "p1" &&
+        w.status === null &&
+        w.street === "1600 Amphitheatre Parkway",
+      JSON.stringify(w)
+    );
+    check("details bumps usage", usageBumps.includes("details"), usageBumps.join(","));
+  }
+
+  // ---- details: memory write failure does not change the response ----
+  resetRateLimits();
+  {
+    const { deps } = makeDeps({
+      recordMemory: async () => {
+        throw new Error("write failed");
+      },
+    });
+    handler = () => ({ status: 200, body: { addressComponents: [], location: { latitude: 1, longitude: 2 } } });
+    const rr = await addressDetails("u-a2", "p1", "tok", deps);
+    check("details write failure does not change response", rr.status === 200 && rr.body.available === true, JSON.stringify(rr.body));
+  }
+
+  // ---- autocomplete: rectangle bias only with 5 or more rows ----
+  resetRateLimits();
+  resetAutocompleteCache();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getBounds: async () => ({ lowLat: 39.6, lowLng: -105.2, highLat: 39.9, highLng: -104.8, rowCount: 5 }),
+    });
+    handler = () => ({ status: 200, body: { suggestions: [] } });
+    await autocompleteAddress("u-a2", "some input", "tok", deps);
+    const ac = calls.find((c) => c.url.includes("places:autocomplete"));
+    const bias = ac ? JSON.parse(ac.init.body).locationBias : null;
+    check(
+      "autocomplete sends rectangle bias with 5 rows",
+      bias?.rectangle?.low?.latitude === 39.6 &&
+        bias?.rectangle?.low?.longitude === -105.2 &&
+        bias?.rectangle?.high?.latitude === 39.9 &&
+        bias?.rectangle?.high?.longitude === -104.8,
+      JSON.stringify(bias)
+    );
+    check("no circle bias and no restriction", !bias?.circle && !JSON.parse(ac!.init.body).locationRestriction, JSON.stringify(bias));
+  }
+
+  resetRateLimits();
+  resetAutocompleteCache();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getBounds: async () => ({ lowLat: 39.6, lowLng: -105.2, highLat: 39.9, highLng: -104.8, rowCount: 4 }),
+    });
+    handler = () => ({ status: 200, body: { suggestions: [] } });
+    await autocompleteAddress("u-a2", "some input", "tok", deps);
+    const ac = calls.find((c) => c.url.includes("places:autocomplete"));
+    const bias = ac ? JSON.parse(ac.init.body).locationBias : undefined;
+    check("autocomplete sends no bias with 4 rows", bias === undefined || bias === null, JSON.stringify(bias));
+  }
+
+  // ---- autocomplete: bounds lookup failure still calls google ----
+  resetRateLimits();
+  resetAutocompleteCache();
+  resetCalls();
+  {
+    const { deps } = makeDeps({
+      getBounds: async () => {
+        throw new Error("db down");
+      },
+    });
+    handler = () => ({ status: 200, body: { suggestions: [] } });
+    const rr = await autocompleteAddress("u-a2", "some input", "tok", deps);
+    check("bounds failure does not block autocomplete", rr.body.available === true && calls.some((c) => c.url.includes("places:autocomplete")));
+  }
+
+  // ---- autocomplete: bumps usage ----
+  resetRateLimits();
+  resetAutocompleteCache();
+  {
+    const { deps, usageBumps } = makeDeps();
+    handler = () => ({ status: 200, body: { suggestions: [] } });
+    await autocompleteAddress("u-a2", "usage input", "tok", deps);
+    check("autocomplete bumps usage", usageBumps.includes("autocomplete"), usageBumps.join(","));
+  }
+
+  // ---- autocomplete: response cache skips google and never bumps again ----
+  resetRateLimits();
+  resetAutocompleteCache();
+  resetCalls();
+  {
+    const { deps, usageBumps } = makeDeps();
+    handler = () => ({ status: 200, body: { suggestions: [{ placePrediction: { placeId: "p1", structuredFormat: { mainText: { text: "A" }, secondaryText: { text: "B" } } } }] } });
+    const first = await autocompleteAddress("u-a2", "repeat me", "tok", deps);
+    const afterFirst = calls.filter((c) => c.url.includes("places:autocomplete")).length;
+    const second = await autocompleteAddress("u-a2", "Repeat Me  ", "tok", deps);
+    const afterSecond = calls.filter((c) => c.url.includes("places:autocomplete")).length;
+    check("second identical autocomplete skips google", afterFirst === 1 && afterSecond === 1, `${afterFirst}/${afterSecond}`);
+    check("cache hit marked cached", second.body.cached === true, JSON.stringify(second.body));
+    check("first response not marked cached", !("cached" in first.body), "");
+    check(
+      "cache hit does not bump usage again",
+      usageBumps.filter((s) => s === "autocomplete").length === 1,
+      usageBumps.join(",")
+    );
+  }
+
+  // ---- autocomplete: cache is per company ----
+  resetRateLimits();
+  resetAutocompleteCache();
+  resetCalls();
+  {
+    const one = makeDeps();
+    const two = makeDeps();
+    two.deps.companyId = "co-other";
+    handler = () => ({ status: 200, body: { suggestions: [] } });
+    await autocompleteAddress("u-a2", "shared input", "tok", one.deps);
+    await autocompleteAddress("u-a2", "shared input", "tok", two.deps);
+    const count = calls.filter((c) => c.url.includes("places:autocomplete")).length;
+    check("different company misses the cache", count === 2, `${count} calls`);
+  }
+
+  // ==========================================================================
+  // A2: createAddressDeps factory wiring
+  // ==========================================================================
+  {
+    resetBoundsCache();
+    const rpcCalls: { fn: string; args: any }[] = [];
+    const fakeUser = {
+      rpc: async (fn: string, args: any) => {
+        rpcCalls.push({ fn, args });
+        if (fn === "get_address_memory") return { data: { fresh: true, status: "COMPLETE" }, error: null };
+        return { data: null, error: null };
+      },
+    };
+    const fakeAdmin = {
+      rpc: async (fn: string, args: any) => {
+        rpcCalls.push({ fn, args });
+        if (fn === "get_company_address_bounds") {
+          return { data: { low_lat: 1, low_lng: 2, high_lat: 3, high_lng: 4, row_count: 7 }, error: null };
+        }
+        return { data: null, error: null };
+      },
+    };
+    const deps = createAddressDeps({ userClient: fakeUser, adminClient: fakeAdmin, companyId: "co-x" });
+
+    const mem = await deps.getMemory!({ street: "s", line2: "l", city: "c", state: "st", zip: "z" });
+    const memCall = rpcCalls.find((c) => c.fn === "get_address_memory");
+    check(
+      "factory getMemory uses the user session rpc",
+      mem?.fresh === true && memCall?.args?.p_street === "s" && memCall?.args?.p_zip === "z",
+      JSON.stringify(memCall?.args)
+    );
+
+    await deps.recordMemory!({ street: "s", line2: "", city: "c", state: "st", zip: "z", placeId: "p", lat: 1, lng: 2, county: "co", status: null });
+    const recCall = rpcCalls.find((c) => c.fn === "record_address_memory");
+    check(
+      "factory recordMemory passes company and fields",
+      recCall?.args?.p_company_id === "co-x" && recCall?.args?.p_place_id === "p" && recCall?.args?.p_county === "co",
+      JSON.stringify(recCall?.args)
+    );
+
+    await deps.bumpUsage!("validate");
+    check(
+      "factory bumpUsage passes service",
+      rpcCalls.find((c) => c.fn === "bump_address_usage")?.args?.p_service === "validate"
+    );
+
+    const b1 = await deps.getBounds!();
+    const b2 = await deps.getBounds!();
+    const boundsRpcCount = rpcCalls.filter((c) => c.fn === "get_company_address_bounds").length;
+    check(
+      "factory getBounds maps snake case rows",
+      b1?.lowLat === 1 && b1?.highLng === 4 && b1?.rowCount === 7,
+      JSON.stringify(b1)
+    );
+    check("factory caches bounds for an hour", boundsRpcCount === 1 && b2?.rowCount === 7, `${boundsRpcCount} rpc`);
+    check("factory exposes companyId for the response cache", deps.companyId === "co-x", "");
+  }
+
+
+  // ==========================================================================
+  // A2 fix: memory writes and bumps complete before the handler resolves
+  // ==========================================================================
+
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  // validate: a slow memory write and bump have COMPLETED by the time the
+  // handler promise resolves.
+  resetRateLimits();
+  {
+    const gate = deferred();
+    let writeDone = false;
+    let bumpDone = false;
+    const { deps } = makeDeps({
+      recordMemory: async () => {
+        await gate.promise;
+        writeDone = true;
+      },
+      bumpUsage: async () => {
+        await gate.promise;
+        bumpDone = true;
+      },
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: { addressComplete: true }, address: {} } } });
+    const pending = validateAddress("u-a2fix", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    // Let the handler reach the writes, then open the gate late.
+    await new Promise((r) => setTimeout(r, 10));
+    gate.resolve();
+    const rr = await pending;
+    check(
+      "validate memory write completed before handler resolved",
+      writeDone && rr.body.status === "COMPLETE",
+      `writeDone=${writeDone}`
+    );
+    check("validate usage bump completed before handler resolved", bumpDone, `bumpDone=${bumpDone}`);
+  }
+
+  // details: same completion guarantee.
+  resetRateLimits();
+  {
+    const gate = deferred();
+    let writeDone = false;
+    let bumpDone = false;
+    const { deps } = makeDeps({
+      recordMemory: async () => {
+        await gate.promise;
+        writeDone = true;
+      },
+      bumpUsage: async () => {
+        await gate.promise;
+        bumpDone = true;
+      },
+    });
+    handler = () => ({
+      status: 200,
+      body: {
+        addressComponents: [
+          { longText: "1", types: ["street_number"] },
+          { longText: "Main St", types: ["route"] },
+          { longText: "Denver", types: ["locality"] },
+          { longText: "Colorado", shortText: "CO", types: ["administrative_area_level_1"] },
+          { longText: "80000", types: ["postal_code"] },
+        ],
+        location: { latitude: 39.7, longitude: -105 },
+      },
+    });
+    const pending = addressDetails("u-a2fix", "p1", "tok", deps);
+    await new Promise((r) => setTimeout(r, 10));
+    gate.resolve();
+    const rr = await pending;
+    check(
+      "details memory write completed before handler resolved",
+      writeDone && rr.body.available === true,
+      `writeDone=${writeDone}`
+    );
+    check("details usage bump completed before handler resolved", bumpDone, `bumpDone=${bumpDone}`);
+  }
+
+  // throwing writes still return the normal response (validate path,
+  // now that the writes are awaited).
+  resetRateLimits();
+  {
+    const { deps } = makeDeps({
+      recordMemory: async () => {
+        throw new Error("write exploded");
+      },
+      bumpUsage: async () => {
+        throw new Error("bump exploded");
+      },
+    });
+    handler = () => ({ status: 200, body: { result: { verdict: { addressComplete: true }, address: {} } } });
+    const rr = await validateAddress("u-a2fix2", { street: "1 Main St", line2: "", city: "Denver", state: "CO", zip: "80000" }, deps);
+    check("awaited throwing writes still return normal response", rr.status === 200 && rr.body.status === "COMPLETE", JSON.stringify(rr.body));
+  }
+
+  // details: throwing awaited writes still return the normal response.
+  resetRateLimits();
+  {
+    const { deps } = makeDeps({
+      recordMemory: async () => {
+        throw new Error("write exploded");
+      },
+      bumpUsage: async () => {
+        throw new Error("bump exploded");
+      },
+    });
+    handler = () => ({ status: 200, body: { addressComponents: [], location: { latitude: 1, longitude: 2 } } });
+    const rr = await addressDetails("u-a2fix2", "p1", "tok", deps);
+    check("details throwing writes still return normal response", rr.status === 200 && rr.body.available === true, JSON.stringify(rr.body));
+  }
 
   // ---- key never leaks ----
   resetRateLimits();
