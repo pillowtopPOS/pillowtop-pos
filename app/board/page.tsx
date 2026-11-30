@@ -72,9 +72,15 @@ import { localTodayISO } from "@/lib/dates";
 import { OVERDUE_FULFILLMENTS_CHANGED_EVENT } from "@/lib/pickup/useOverdueFulfillments";
 import { computeNetPaid } from "@/lib/journeys/paid";
 import {
-  effectivePrice,
+  returnedCreditCents,
   returnedPillText,
 } from "@/lib/journeys/returns";
+import {
+  fetchJourneyAmountDueCents,
+  fetchJourneyTaxView,
+  fetchTaxProvider,
+  recalculateOrderTax,
+} from "@/lib/journeys/tax";
 import {
   fetchJourneyReturnActions,
   fetchOpenTrialActions,
@@ -276,6 +282,15 @@ function BoardContent() {
     journeyId: string;
     status: "loading" | "loaded" | "failed";
     paid: number;
+  } | null>(null);
+  // T4a: the owed figure for any open transition dialog, in cents
+  // (price + tax + charged fees). Equals price cents whenever no tax
+  // snapshot exists, so unconfigured and legacy orders read the same.
+  // stale stays true when a silent recalc did not clear it.
+  const [transitionDue, setTransitionDue] = useState<{
+    journeyId: string;
+    dueCents: number;
+    stale: boolean;
   } | null>(null);
   // Everything the completion dialog lists under "What you are handing
   // over": line items, per-variant requirement status, and the booked
@@ -632,6 +647,7 @@ function BoardContent() {
       setCompletionHandover(null);
       setDialogTrialStatuses(null);
       setCompletionReturns(null);
+      setTransitionDue(null);
       setCompletionExchangeAction(null);
       setOldMattressAnswer("");
       setOldMattressReason("");
@@ -645,6 +661,30 @@ function BoardContent() {
     const journeyId = pendingTransition.journey.id;
     let alive = true;
     setCompletionReturns(null);
+    // T4a: read amount due when the dialog opens. For a stale manual
+    // snapshot, recompute silently first; a failed recompute leaves
+    // stale true and the sheet still allows payment.
+    setTransitionDue(null);
+    (async () => {
+      try {
+        const provider = await fetchTaxProvider();
+        let stale = false;
+        if (provider !== "NONE") {
+          let view = await fetchJourneyTaxView(journeyId);
+          if (view?.is_stale && provider === "MANUAL") {
+            await recalculateOrderTax(journeyId);
+            view = await fetchJourneyTaxView(journeyId);
+          }
+          stale = view?.is_stale ?? false;
+        }
+        const dueCents = await fetchJourneyAmountDueCents(journeyId);
+        if (alive && dueCents !== null) {
+          setTransitionDue({ journeyId, dueCents, stale });
+        }
+      } catch {
+        // due read failed: the submit path falls back to price.
+      }
+    })();
     // 165: when this order is an exchange replacement, the completion
     // dialog asks what happened to the old mattress.
     fetchOpenTrialActions()
@@ -1128,8 +1168,22 @@ function BoardContent() {
           journey.id,
           events
         ).catch(() => []);
+        // T4a: owed is amount due (price + tax + charged fees). The
+        // dialog's earlier read is reused when it matches; a failed
+        // read falls back to price so tax never blocks a payment.
+        const dueCents =
+          (transitionDue?.journeyId === journey.id
+            ? transitionDue.dueCents
+            : null) ??
+          (await fetchJourneyAmountDueCents(journey.id)) ??
+          Math.round(journey.price * 100);
         const remaining =
-          effectivePrice(journey.price, returnActions) - totalPaid;
+          Math.max(
+            0,
+            dueCents -
+              returnedCreditCents(returnActions) -
+              Math.round(totalPaid * 100)
+          ) / 100;
 
         if (amount > remaining) {
           setPendingOverpayment({
@@ -1873,14 +1927,20 @@ function BoardContent() {
                     <p className="font-medium text-slate-700">
                       Current balance due: $
                       {(
-                        (completionReturns?.journeyId ===
-                        pendingTransition.journey.id
-                          ? effectivePrice(
-                              pendingTransition.journey.price,
-                              completionReturns.actions
-                            )
-                          : pendingTransition.journey.price) -
-                        completionPaid.paid
+                        (Math.max(
+                          0,
+                          (transitionDue?.journeyId ===
+                          pendingTransition.journey.id
+                            ? transitionDue.dueCents
+                            : Math.round(
+                                pendingTransition.journey.price * 100
+                              )) -
+                            (completionReturns?.journeyId ===
+                            pendingTransition.journey.id
+                              ? returnedCreditCents(completionReturns.actions)
+                              : 0)
+                        ) -
+                          Math.round(completionPaid.paid * 100)) / 100
                       ).toFixed(2)}
                     </p>
                   </div>
@@ -1893,16 +1953,28 @@ function BoardContent() {
                 ) : null
               ) : (
                 <div className="mb-4 rounded-md bg-slate-50 p-3 text-sm">
+                  {pendingTransition.transition.event === "payment_completed" &&
+                    transitionDue?.journeyId === pendingTransition.journey.id &&
+                    transitionDue.stale && (
+                      <p className="mb-1 text-xs text-amber-700">
+                        Order changed - tax needs recalculation
+                      </p>
+                    )}
                   {(() => {
                     const paid = computeNetPaid(events);
+                    const dueCents =
+                      transitionDue?.journeyId === pendingTransition.journey.id
+                        ? transitionDue.dueCents
+                        : Math.round(pendingTransition.journey.price * 100);
                     const price =
-                      completionReturns?.journeyId ===
-                      pendingTransition.journey.id
-                        ? effectivePrice(
-                            pendingTransition.journey.price,
-                            completionReturns.actions
-                          )
-                        : pendingTransition.journey.price;
+                      Math.max(
+                        0,
+                        dueCents -
+                          (completionReturns?.journeyId ===
+                          pendingTransition.journey.id
+                            ? returnedCreditCents(completionReturns.actions)
+                            : 0)
+                      ) / 100;
                     const balance = price - paid;
                     return (
                       <p className="font-medium text-slate-700">

@@ -40,7 +40,13 @@ import {
   unitActivitySentence,
   interactionBadgeLabel,
   interactionSummaryText,
+  orderTaxEventLabel,
 } from "@/lib/journeys/activityLabels";
+import {
+  fetchOrderTaxEvents,
+  fetchTaxProvider,
+  type TaxProvider,
+} from "@/lib/journeys/tax";
 import {
   FOLLOW_UP_METHOD_LABELS,
   FOLLOW_UP_TYPE_LABELS,
@@ -385,6 +391,22 @@ export default function JourneyActivity({
             activityShortDate
           )
         );
+      }
+      // T4a: tax audit actions as feed lines, only for companies that
+      // run a tax provider. The table read is best-effort (no client
+      // grant yet) and returns [] until it exists.
+      const taxProvider = await fetchTaxProvider().catch(
+        () => "NONE" as TaxProvider
+      );
+      if (taxProvider !== "NONE") {
+        const taxEvents = await fetchOrderTaxEvents(journey.id);
+        for (const e of taxEvents) {
+          lines.push({
+            at: e.created_at,
+            text: orderTaxEventLabel(e.action, e.detail),
+            actor: e.actor_id ? empName(e.actor_id) : "System",
+          });
+        }
       }
       if (!cancelled) setExtraLines(lines);
     })();

@@ -29,6 +29,7 @@ import {
 } from "@/lib/journeys/queries";
 import { formatPhoneDashed } from "@/lib/delivery/calls";
 import { effectiveShipTo, formatShipToLine } from "@/lib/customers/shipTo";
+import { fetchJourneyAmountDueCents } from "@/lib/journeys/tax";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = [
@@ -77,6 +78,9 @@ export default function JourneyPeek({
   );
   const [items, setItems] = useState<JourneyLineItem[]>([]);
   const [paid, setPaid] = useState(0);
+  // T4a: amount due (price + tax + charged fees), cents. Equals price
+  // cents for unconfigured and legacy orders; null until the read lands.
+  const [dueCents, setDueCents] = useState<number | null>(null);
   const [delivery, setDelivery] = useState<JourneyDelivery | null>(null);
   const [stop, setStop] = useState<StopPeek | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(true);
@@ -91,15 +95,17 @@ export default function JourneyPeek({
         setDetailsLoading(false);
         return;
       }
-      const [its, p, del] = await Promise.all([
+      const [its, p, del, due] = await Promise.all([
         fetchJourneyLineItems(journeyId),
         fetchTotalPaid(journeyId).catch(() => 0),
         fetchJourneyDelivery(journeyId).catch(() => null),
+        fetchJourneyAmountDueCents(journeyId).catch(() => null),
       ]);
       if (cancelled) return;
       setItems(its);
       setPaid(p);
       setDelivery(del);
+      setDueCents(due);
       if (stopDetails) {
         // Caller-supplied stop info (call list): no day-plan call —
         // that RPC is calendar-rights-gated and fails for salespeople.
@@ -161,7 +167,7 @@ export default function JourneyPeek({
     : null;
   const balance =
     journey && !journey.cancelled_at && journey.price !== null
-      ? journey.price - paid
+      ? (dueCents ?? Math.round(journey.price * 100)) / 100 - paid
       : null;
 
   return (

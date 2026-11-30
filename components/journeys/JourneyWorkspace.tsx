@@ -21,7 +21,6 @@ import {
   type ExchangeParentLink,
 } from "@/lib/journeys/exchange";
 import {
-  effectivePrice,
   heldActionCents,
   heldReturnCents,
   isReturnedTrialItem,
@@ -31,6 +30,18 @@ import {
   returnedPillText,
   unlinkedRefundCapCents,
 } from "@/lib/journeys/returns";
+import {
+  fetchJourneyTaxView,
+  fetchTaxProvider,
+  recalculateOrderTax,
+  type JourneyTaxView,
+  type TaxProvider,
+} from "@/lib/journeys/tax";
+import {
+  aggregateJurisdictions,
+  SOLD_OR_LATER_STATES,
+} from "@/lib/journeys/taxTotals";
+import PricingTotals from "@/components/PricingTotals";
 import {
   fetchProductAvailabilityByLocation,
   fetchProductStock,
@@ -833,8 +844,24 @@ export default function JourneyWorkspace({
   const [trialItemRows, setTrialItemRows] = useState<TrialItemStatusRow[]>(
     []
   );
+  // T4a: amount due (price + tax + charged fees) feeds every owed
+  // compare below. journey_tax_view equals price when no snapshot
+  // exists, so unconfigured and legacy orders read exactly as before.
+  // The provider flag only gates whether tax rows and chips render.
+  const [taxView, setTaxView] = useState<JourneyTaxView | null>(null);
+  const [taxProvider, setTaxProvider] = useState<TaxProvider>("NONE");
   useEffect(() => {
     let alive = true;
+    fetchTaxProvider()
+      .then((p) => {
+        if (alive) setTaxProvider(p);
+      })
+      .catch(() => {});
+    fetchJourneyTaxView(journey.id)
+      .then((v) => {
+        if (alive) setTaxView(v);
+      })
+      .catch(() => {});
     fetchJourneyReturnActions(journey.id, events)
       .then((a) => {
         if (alive) setReturnActions(a);
@@ -907,13 +934,30 @@ export default function JourneyWorkspace({
     : undefined;
 
   // Slice 2b: committed/completed returns lower what the customer
-  // effectively owes. journey.price stays the agreed total; every
-  // balance/credit read below uses the effective total instead.
+  // effectively owes. T4a: the owed figure is amount due (price + tax
+  // + charged fees) once the tax view lands; it equals price when no
+  // snapshot exists. Every balance/credit read below uses it.
   const returnedCents = returnedCreditCents(returnActions);
-  const effectiveTotal =
+  const dueCents =
     journey.price !== null && journey.price !== undefined
-      ? effectivePrice(journey.price, returnActions)
+      ? (taxView?.amount_due_cents ?? Math.round(journey.price * 100))
       : null;
+  const effectiveTotal =
+    dueCents !== null
+      ? Math.max(0, dueCents - returnedCents) / 100
+      : null;
+  // One expandable row per jurisdiction, summed across charge types.
+  const jurisdictionRows = useMemo(
+    () =>
+      aggregateJurisdictions(
+        (taxView?.tax_lines ?? []).map((l) => ({
+          group: l.address_group,
+          name: l.jurisdiction_name,
+          cents: l.tax_cents,
+        }))
+      ),
+    [taxView]
+  );
 
   // Money the customer has over the effective total: the Credit due row,
   // its banner and the Record refund button all read this one number.
@@ -975,8 +1019,9 @@ export default function JourneyWorkspace({
     isExchangeChild &&
     !journey.cancelled_at &&
     journey.current_state === "Quoted" &&
-    (journey.price ?? 0) > 0 &&
-    paid < (journey.price ?? 0);
+    effectiveTotal !== null &&
+    effectiveTotal > 0 &&
+    paid < effectiveTotal;
 
   // A $0 journey (e.g. an even-or-credit exchange that flipped straight to
   // Sold, or an exchange child priced at zero) must never offer Record
@@ -2965,7 +3010,10 @@ export default function JourneyWorkspace({
                   )}
                 </span>
                 <span className="text-sm font-medium text-slate-900">
-                  Total: ${(journey.price ?? 0).toFixed(2)}
+                  {taxProvider !== "NONE" || taxView?.snapshot != null
+                    ? "Subtotal:"
+                    : "Total:"}{" "}
+                  ${(journey.price ?? 0).toFixed(2)}
                 </span>
               </div>
             </RailCard>
@@ -3004,40 +3052,48 @@ export default function JourneyWorkspace({
                     </p>
                     <div className="mt-1">
                       {journey.price !== null && journey.price !== undefined && (
-                        <RailRow label="Agreed price" align="right">
-                          ${journey.price.toFixed(2)}
-                        </RailRow>
-                      )}
-                      {returnedCents > 0 && (
-                        <RailRow label="Returned" align="right">
-                          <span className="text-violet-700">
-                            -${(returnedCents / 100).toFixed(2)}
-                          </span>
-                        </RailRow>
-                      )}
-                      {returnedCents > 0 && effectiveTotal !== null && (
-                        <RailRow label="Effective total" align="right">
-                          ${effectiveTotal.toFixed(2)}
-                        </RailRow>
-                      )}
-                      {effectiveTotal !== null && (
-                        <RailRow label="Paid" align="right">
-                          ${paid.toFixed(2)}
-                        </RailRow>
-                      )}
-                      {balance !== null && paid <= (effectiveTotal ?? 0) && (
-                        <RailRow label="Balance due" align="right">
-                          <span className={balance > 0 ? "text-amber-600" : "text-green-600"}>
-                            ${balance.toFixed(2)}
-                          </span>
-                        </RailRow>
-                      )}
-                      {effectiveTotal !== null && paid > effectiveTotal && (
-                        <RailRow label="Credit due" align="right">
-                          <span className="text-blue-600">
-                            ${(paid - effectiveTotal).toFixed(2)}
-                          </span>
-                        </RailRow>
+                        <PricingTotals
+                          subtotalCents={Math.round(journey.price * 100)}
+                          paidCents={Math.round(paid * 100)}
+                          returnedCents={returnedCents}
+                          balanceCents={
+                            balance === null
+                              ? null
+                              : Math.round(balance * 100)
+                          }
+                          providerEnabled={taxProvider !== "NONE"}
+                          hasSnapshot={taxView?.snapshot != null}
+                          soldState={SOLD_OR_LATER_STATES.has(
+                            journey.current_state
+                          )}
+                          taxCents={taxView ? taxView.tax_total_cents : null}
+                          taxLines={jurisdictionRows}
+                          fees={(taxView?.fees ?? []).map((f) => ({
+                            label: f.label,
+                            chargedCents: f.charged_cents,
+                            waived: f.waived,
+                            absorbed: f.absorbed,
+                          }))}
+                          status={taxView?.status ?? null}
+                          isStale={taxView?.is_stale ?? false}
+                          frozen={taxView?.snapshot?.frozen_at != null}
+                          exempt={taxView?.snapshot?.exempt === true}
+                          exemptLabel={taxView?.exempt_reason_label ?? null}
+                          exemptedByName={taxView?.exempted_by_name ?? null}
+                          onRecalculate={
+                            taxProvider === "MANUAL" &&
+                            (taxView?.is_stale ||
+                              taxView?.status === "NEEDS_RECALC")
+                              ? () => {
+                                  recalculateOrderTax(journey.id).then(() =>
+                                    fetchJourneyTaxView(journey.id).then(
+                                      (v) => v && setTaxView(v)
+                                    )
+                                  );
+                                }
+                              : undefined
+                          }
+                        />
                       )}
                     </div>
                     {exchangeRefundCents > 0 && (

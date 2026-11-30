@@ -370,3 +370,52 @@ export function transferStageLines(
   }
   return out;
 }
+
+// Tax audit actions (order_tax_events, 192/193/194). JourneyActivity
+// renders these as feed lines only when the company runs a tax
+// provider; the table read itself is best-effort until a select
+// grant exists.
+export function orderTaxEventLabel(
+  action: string,
+  detail: Record<string, unknown>
+): string {
+  const reason =
+    typeof detail?.reason_code === "string"
+      ? detail.reason_code
+      : typeof detail?.reason === "string"
+        ? detail.reason
+        : null;
+  switch (action) {
+    case "FROZEN":
+      return "Tax locked (sale paid in full)";
+    case "FREEZE_SKIPPED":
+      switch (reason) {
+        case "EXCHANGE_CHILD":
+          return "Tax freeze skipped (exchange order)";
+        case "NO_SNAPSHOT":
+          return "Tax freeze skipped (no tax on file)";
+        case "ALREADY_FROZEN":
+          return "Tax already locked";
+        case "NOT_CONFIGURED":
+          return "Tax freeze skipped (tax not set up)";
+        case "STALE_SNAPSHOT":
+          return "Tax freeze skipped (tax needs recalculation)";
+        case "EXCEPTION":
+          return "Tax freeze could not run (recorded)";
+        default:
+          return "Tax freeze skipped";
+      }
+    case "EXEMPT_SET":
+      return `Tax exempt applied${reason ? ` (${reason})` : ""}`;
+    case "EXEMPT_CLEARED":
+      return "Tax exemption removed";
+    case "MANUAL_OVERRIDE":
+      return "Tax rate overridden";
+    case "FEE_WAIVED":
+      return "Delivery fee waived";
+    case "REOPENED":
+      return `Tax unlocked${reason ? `: ${reason}` : ""}`;
+    default:
+      return "Tax updated";
+  }
+}
