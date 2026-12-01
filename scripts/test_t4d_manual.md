@@ -90,15 +90,24 @@ Expected after each save: the page reloads its lists once (no timers), a
 - [ ] Provider back ON.
 
 ## I2. Auto-calculate (provider MANUAL)
-- [ ] Open a workspace on an unsold order (Working / Follow Up etc.)
-      with no snapshot -> chip briefly shows "Calculating tax...", then
-      tax rows appear. Network panel: exactly ONE
-      recalculate_order_tax_manual call for that journey per page load
-      even while the board re-renders.
-- [ ] Edit the order's line items (price changes) and reopen -> one
-      more recalculate call, not a loop.
+- [ ] Open a workspace on an unsold order (Working / Quoted / Follow Up
+      etc.) with no snapshot -> chip briefly shows "Calculating tax...",
+      then tax rows appear. Network panel: exactly ONE
+      recalculate_order_tax_manual call.
+- [ ] Close and reopen the same workspace -> ZERO recalculate calls
+      (the guard survives unmount within the page session).
+- [ ] Open an order that already has a fresh snapshot -> ZERO
+      recalculate calls.
+- [ ] Edit the order's line items so price changes -> chip shows
+      "Calculating tax..." and ONE recalculate fires silently (the
+      stale chip and Recalculate button no longer wait for a click on
+      unsold orders).
+- [ ] Edit again so price changes again -> one more call, not a loop.
+      If a recalc fails, the stale/"Not calculated" chip and the
+      Recalculate button remain as the manual fallback.
 - [ ] A sold-state order with no snapshot still shows "Sold before tax
-      tracking, no tax on file"; no recalculate call is made.
+      tracking, no tax on file"; no silent recalculate. A sold order
+      with a stale snapshot keeps the manual Recalculate button only.
 - [ ] Record Payment sheet on an unsold no-snapshot order -> the
       remaining balance includes the new tax (due cents refetched after
       the silent recalculate); a failed recalculate still lets payment

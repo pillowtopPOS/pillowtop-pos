@@ -81,7 +81,12 @@ import {
   fetchTaxProvider,
   recalculateOrderTax,
 } from "@/lib/journeys/tax";
-import { shouldAutoCalculateTax } from "@/lib/journeys/taxTotals";
+import {
+  autoCalcAttemptKey,
+  hasAutoCalcAttempted,
+  markAutoCalcAttempted,
+  shouldAutoCalculateTax,
+} from "@/lib/journeys/taxTotals";
 import {
   fetchJourneyReturnActions,
   fetchOpenTrialActions,
@@ -293,10 +298,10 @@ function BoardContent() {
     dueCents: number;
     stale: boolean;
   } | null>(null);
-  // T4d-2: silent first calculation for unsold manual orders with no
-  // snapshot. Keyed journeyId:price so a line-item change (which moves
-  // price) earns one more attempt; failures never retry or block.
-  const autoCalcAttempted = useRef<Set<string>>(new Set());
+  // T4d-3: silent first calculation for unsold manual orders with no
+  // snapshot. The attempt set is module-level (taxTotals) keyed
+  // journeyId:price so it survives close and reopen; failures never
+  // retry or block.
   // Everything the completion dialog lists under "What you are handing
   // over": line items, per-variant requirement status, and the booked
   // delivery date. Fetched fresh each time the dialog opens; status is
@@ -683,17 +688,21 @@ function BoardContent() {
             shouldAutoCalculateTax({
               provider,
               hasSnapshot: view?.snapshot != null,
+              isStale: view?.is_stale ?? false,
               journeyState: pendingTransition.journey.current_state,
-              alreadyAttempted: autoCalcAttempted.current.has(
-                `${journeyId}:${pendingTransition.journey.price}`
+              alreadyAttempted: hasAutoCalcAttempted(
+                autoCalcAttemptKey(
+                  journeyId,
+                  pendingTransition.journey.price
+                )
               ),
             })
           ) {
-            // T4d-2: first calculation for an unsold manual order with
+            // T4d-3: first calculation for an unsold manual order with
             // no snapshot. Attempted is recorded before the call so a
             // failure can never loop; payment is never blocked on tax.
-            autoCalcAttempted.current.add(
-              `${journeyId}:${pendingTransition.journey.price}`
+            markAutoCalcAttempted(
+              autoCalcAttemptKey(journeyId, pendingTransition.journey.price)
             );
             try {
               await recalculateOrderTax(journeyId);

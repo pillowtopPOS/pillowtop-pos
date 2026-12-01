@@ -39,7 +39,10 @@ import {
 } from "@/lib/journeys/tax";
 import {
   aggregateJurisdictions,
+  autoCalcAttemptKey,
   eventsRefreshKey,
+  hasAutoCalcAttempted,
+  markAutoCalcAttempted,
   shouldAutoCalculateTax,
   SOLD_OR_LATER_STATES,
 } from "@/lib/journeys/taxTotals";
@@ -864,36 +867,41 @@ export default function JourneyWorkspace({
   // effect closure still applies while the latest effect is live.
   const taxFetchRef = useRef({ running: false, dirty: false });
   const taxAliveRef = useRef(false);
-  // T4d-2: unsold manual orders with no snapshot get one silent
-  // calculation per journey per session (per price; a price change
-  // means the lines changed). Provider/view go in refs so whichever
-  // lands second still sees the other. The attempt is recorded before
-  // the call so a failure can never loop; the chip falls back to the
-  // existing "Not calculated" text.
+  // T4d-3: unsold manual orders with no or a stale snapshot get one
+  // silent calculation per journey per page session. The attempt set
+  // is module-level (taxTotals) so it survives close and reopen; the
+  // key is journeyId:price. Provider/view go in refs so whichever
+  // lands second still sees the other, and the auto-calc only runs on
+  // a resolved tax view: a null view here means "not fetched yet",
+  // not "no snapshot" (T4d-2's bug: the cached provider resolved
+  // first and recalculated orders that already had a snapshot).
+  // The attempt is recorded before the call so a failure can never
+  // loop; the chip falls back to "Not calculated" / the stale chip.
   const taxProviderRef = useRef<TaxProvider | null>(null);
   const latestTaxViewRef = useRef<JourneyTaxView | null>(null);
-  const autoCalcRef = useRef({
-    attempts: new Set<string>(),
-    running: false,
-  });
+  const taxViewReadyRef = useRef(false);
+  const autoCalcRunningRef = useRef(false);
   const [taxCalculating, setTaxCalculating] = useState(false);
   useEffect(() => {
     taxAliveRef.current = true;
+    taxViewReadyRef.current = false;
+    latestTaxViewRef.current = null;
     const maybeAutoCalculate = (view: JourneyTaxView | null) => {
-      const attemptKey = `${journey.id}:${journey.price}`;
+      const attemptKey = autoCalcAttemptKey(journey.id, journey.price);
       if (
-        autoCalcRef.current.running ||
+        autoCalcRunningRef.current ||
         !shouldAutoCalculateTax({
           provider: taxProviderRef.current,
           hasSnapshot: view?.snapshot != null,
+          isStale: view?.is_stale ?? false,
           journeyState: journey.current_state,
-          alreadyAttempted: autoCalcRef.current.attempts.has(attemptKey),
+          alreadyAttempted: hasAutoCalcAttempted(attemptKey),
         })
       ) {
         return;
       }
-      autoCalcRef.current.attempts.add(attemptKey);
-      autoCalcRef.current.running = true;
+      markAutoCalcAttempted(attemptKey);
+      autoCalcRunningRef.current = true;
       setTaxCalculating(true);
       recalculateOrderTax(journey.id)
         .then(() => fetchJourneyTaxView(journey.id))
@@ -905,7 +913,7 @@ export default function JourneyWorkspace({
         })
         .catch(() => {})
         .finally(() => {
-          autoCalcRef.current.running = false;
+          autoCalcRunningRef.current = false;
           if (taxAliveRef.current) setTaxCalculating(false);
         });
     };
@@ -917,11 +925,15 @@ export default function JourneyWorkspace({
       taxFetchRef.current.running = true;
       fetchJourneyTaxView(journey.id)
         .then((v) => {
+          // A null return is a swallowed error, not "no snapshot":
+          // the RPC returns a row for every found journey. Only a
+          // real view can prove the snapshot is missing or stale.
           if (v) {
+            taxViewReadyRef.current = true;
             latestTaxViewRef.current = v;
             if (taxAliveRef.current) setTaxView(v);
+            maybeAutoCalculate(v);
           }
-          maybeAutoCalculate(v);
         })
         .catch(() => {})
         .finally(() => {
@@ -936,7 +948,9 @@ export default function JourneyWorkspace({
       .then((p) => {
         taxProviderRef.current = p;
         if (taxAliveRef.current) setTaxProvider(p);
-        maybeAutoCalculate(latestTaxViewRef.current);
+        if (taxViewReadyRef.current) {
+          maybeAutoCalculate(latestTaxViewRef.current);
+        }
       })
       .catch(() => {});
     run();
@@ -3168,6 +3182,7 @@ export default function JourneyWorkspace({
                           calculating={taxCalculating}
                           onRecalculate={
                             taxProvider === "MANUAL" &&
+                            !taxCalculating &&
                             (taxView?.is_stale ||
                               taxView?.status === "NEEDS_RECALC")
                               ? () => {

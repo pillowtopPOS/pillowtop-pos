@@ -113,21 +113,40 @@ export function validateManualRate(input: {
   return null;
 }
 
-// T4d-2: an unsold order on the manual provider with no snapshot gets
-// one silent recalculate_order_tax_manual per journey per session
-// (per price, since a price change means the lines changed). Sold-or-
-// later orders are excluded: their missing snapshot means they predate
-// tax tracking, and TTR/NONE never call the manual RPC.
+// T4d-2/T4d-3: an unsold order on the manual provider gets one silent
+// recalculate_order_tax_manual per journey per page session when it
+// has no snapshot or its snapshot is stale. The attempt set is module-
+// level on purpose: a component-scoped guard dies with the workspace
+// unmount and the recalc refires on every close and reopen. The key
+// includes price because a price change means the lines changed.
+const autoCalcAttempts = new Set<string>();
+
+export function autoCalcAttemptKey(
+  journeyId: string,
+  price: number | null | undefined
+): string {
+  return `${journeyId}:${price ?? "null"}`;
+}
+
+export function hasAutoCalcAttempted(key: string): boolean {
+  return autoCalcAttempts.has(key);
+}
+
+export function markAutoCalcAttempted(key: string): void {
+  autoCalcAttempts.add(key);
+}
+
 export function shouldAutoCalculateTax(input: {
   provider: string | null;
   hasSnapshot: boolean;
+  isStale: boolean;
   journeyState: string;
   alreadyAttempted: boolean;
 }): boolean {
   if (input.alreadyAttempted) return false;
   if (input.provider !== "MANUAL") return false;
-  if (input.hasSnapshot) return false;
-  return !SOLD_OR_LATER_STATES.has(input.journeyState);
+  if (SOLD_OR_LATER_STATES.has(input.journeyState)) return false;
+  return !input.hasSnapshot || input.isStale;
 }
 
 // journey_state values at or past Sold: a snapshot-less order in one
