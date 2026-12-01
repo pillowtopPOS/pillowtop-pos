@@ -1581,6 +1581,23 @@ function BoardContent() {
       .filter((l) => l.quantity > 0);
   }
 
+  // T4a-3: the panel props used to be .filter() calls inline in the
+  // JSX, allocating a new array on every board render and refiring
+  // every JourneyWorkspace effect keyed on them (~9 times a second).
+  // Memoized, identity only changes when the source data does.
+  const panelEvents = useMemo(
+    () => events.filter((e) => e.journey_id === selectedJourney?.id),
+    [events, selectedJourney?.id]
+  );
+  const panelFollowUps = useMemo(
+    () => followUps.filter((f) => f.journey_id === selectedJourney?.id),
+    [followUps, selectedJourney?.id]
+  );
+  const panelReassignments = useMemo(
+    () => reassignments.filter((r) => r.journey_id === selectedJourney?.id),
+    [reassignments, selectedJourney?.id]
+  );
+
   return (
     <main className="min-h-screen bg-slate-50 p-6">
       <header className="mb-4 flex flex-wrap items-center justify-between gap-4">
@@ -1775,13 +1792,11 @@ function BoardContent() {
           // a late .then(setEvents) from the previous journey otherwise
           // overwrites this journey's feed and never corrects. Filtering
           // by journey_id at render makes a stale write a no-op.
-          events={events.filter((e) => e.journey_id === selectedJourney.id)}
-          followUps={followUps.filter((f) => f.journey_id === selectedJourney.id)}
+          events={panelEvents}
+          followUps={panelFollowUps}
           employees={employees}
           stores={stores}
-          reassignments={reassignments.filter(
-            (r) => r.journey_id === selectedJourney.id
-          )}
+          reassignments={panelReassignments}
           canReassign={canReassignJourneys(currentEmployee?.role)}
           canReconcile={
             currentEmployee?.role === "owner" ||
