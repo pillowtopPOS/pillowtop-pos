@@ -83,6 +83,15 @@ export const SOLD_OR_LATER_STATES = new Set([
 // Tax and fee rows render when the provider is on OR the order
 // already has a snapshot, so a company that later switches tax off
 // still explains amount due on orders priced with one.
+// Stable effect key for an events feed ordered ascending (the board's
+// fetchJourneyEvents ordering): newest is the last element. The board
+// passes the workspace a freshly filtered array every render, so the
+// array identity can never key an effect; length + newest id is what
+// can actually change amount due.
+export function eventsRefreshKey(events: { id: string }[]): string {
+  return `${events.length}:${events.length > 0 ? events[events.length - 1].id : ""}`;
+}
+
 export function taxRowsEnabled(
   providerEnabled: boolean,
   hasSnapshot: boolean

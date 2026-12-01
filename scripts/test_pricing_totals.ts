@@ -9,6 +9,7 @@
 import {
   aggregateJurisdictions,
   computePricingTotals,
+  eventsRefreshKey,
   formatCents,
   SOLD_OR_LATER_STATES,
   taxChip,
@@ -305,6 +306,37 @@ check(
     soldState: true,
   }) === null
 );
+
+// T4a-2: the tax fetch keys on eventsRefreshKey, not array identity.
+// The board passes a freshly filtered array every render; same length
+// + same newest id must produce the same key (no refetch), a new
+// event must produce a different one.
+{
+  const a = [{ id: "e1" }, { id: "e2" }, { id: "e3" }];
+  const b = [...a]; // fresh identity, same contents
+  const c = a.slice(0, 2).concat([{ id: "e3" }]); // fresh objects, same newest
+  check(
+    "fresh array, same events -> same key",
+    eventsRefreshKey(a) === eventsRefreshKey(b),
+    eventsRefreshKey(b)
+  );
+  check(
+    "fresh objects, same newest id -> same key",
+    eventsRefreshKey(a) === eventsRefreshKey(c)
+  );
+  check(
+    "new event -> new key",
+    eventsRefreshKey(a) !== eventsRefreshKey([...a, { id: "e4" }])
+  );
+  check(
+    "same newest, fewer events -> new key",
+    eventsRefreshKey(a) !== eventsRefreshKey([{ id: "e3" }])
+  );
+  check(
+    "empty feed has a stable key",
+    eventsRefreshKey([]) === eventsRefreshKey([])
+  );
+}
 
 check(
   "sold-state set covers the full list",

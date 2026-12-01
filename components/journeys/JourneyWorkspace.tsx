@@ -39,6 +39,7 @@ import {
 } from "@/lib/journeys/tax";
 import {
   aggregateJurisdictions,
+  eventsRefreshKey,
   SOLD_OR_LATER_STATES,
 } from "@/lib/journeys/taxTotals";
 import PricingTotals from "@/components/PricingTotals";
@@ -850,18 +851,52 @@ export default function JourneyWorkspace({
   // The provider flag only gates whether tax rows and chips render.
   const [taxView, setTaxView] = useState<JourneyTaxView | null>(null);
   const [taxProvider, setTaxProvider] = useState<TaxProvider>("NONE");
+  // T4a-2: the tax read lives in its own effect on stable keys only.
+  // The board passes events as a freshly filtered array every render,
+  // so keying on the array refires the effect about nine times a
+  // second. What can actually change amount due is a new event or a
+  // new price; the key is events.length plus the newest event id.
+  const taxEventsKey = eventsRefreshKey(events);
+  // One request at a time: a new trigger while one is in flight marks
+  // dirty and runs once more when it lands. taxAliveRef (not a local
+  // flag) guards the result application so a retry started by a stale
+  // effect closure still applies while the latest effect is live.
+  const taxFetchRef = useRef({ running: false, dirty: false });
+  const taxAliveRef = useRef(false);
   useEffect(() => {
-    let alive = true;
+    taxAliveRef.current = true;
+    const run = () => {
+      if (taxFetchRef.current.running) {
+        taxFetchRef.current.dirty = true;
+        return;
+      }
+      taxFetchRef.current.running = true;
+      fetchJourneyTaxView(journey.id)
+        .then((v) => {
+          if (taxAliveRef.current && v) setTaxView(v);
+        })
+        .catch(() => {})
+        .finally(() => {
+          taxFetchRef.current.running = false;
+          if (taxFetchRef.current.dirty) {
+            taxFetchRef.current.dirty = false;
+            run();
+          }
+        });
+    };
     fetchTaxProvider()
       .then((p) => {
-        if (alive) setTaxProvider(p);
+        if (taxAliveRef.current) setTaxProvider(p);
       })
       .catch(() => {});
-    fetchJourneyTaxView(journey.id)
-      .then((v) => {
-        if (alive) setTaxView(v);
-      })
-      .catch(() => {});
+    run();
+    return () => {
+      taxAliveRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [journey.id, journey.price, taxEventsKey]);
+  useEffect(() => {
+    let alive = true;
     fetchJourneyReturnActions(journey.id, events)
       .then((a) => {
         if (alive) setReturnActions(a);

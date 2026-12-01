@@ -63,7 +63,17 @@ Prerequisites per company:
 1. Order with a committed return: Returned and Effective total rows
    appear between Total and Paid; Effective total = due minus returns.
 
-## J. Activity feed
+## J. Fetch rate (T4a-2)
+
+1. Open the network panel, filter on journey_tax_view, open one
+   workspace. Expect at most 2 calls while opening (mount + strict
+   mode double-run), then 0 per idle second.
+2. Record a payment on the order: exactly 1 new call (newest event id
+   changed). Edit a line price: 1 call per change, not per second.
+3. Return actions / held actions / trial item rows still refire on
+   every events-array change (pre-existing, T4a-2 report).
+
+## K. Activity feed
 
 1. On a provider-enabled company, tax events (exempt set, fee waived,
    freeze) appear as plain-language lines once the table read grant
