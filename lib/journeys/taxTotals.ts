@@ -68,6 +68,51 @@ export function formatCents(cents: number): string {
   return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
 }
 
+// Manual rate entry helpers (T4d). Rates display as a percent to 3
+// decimals but store as integer basis points, so only values landing
+// on a whole basis point are valid (0.010% = 1bp is fine; 0.001% is
+// 0.1bp and cannot be stored).
+export function percentStringToBp(s: string): number | null {
+  const t = s.trim();
+  if (t === "") return null;
+  const n = Number(t);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const bp = n * 100;
+  const r = Math.round(bp);
+  if (Math.abs(bp - r) > 1e-9) return null;
+  return r;
+}
+
+export function bpToPercentString(bp: number): string {
+  return (bp / 100).toFixed(3);
+}
+
+// Manual rate form validation. Returns the error text, or null when
+// the input can be sent to upsert_manual_tax_rate.
+export function validateManualRate(input: {
+  state: string;
+  rateBp: number | null;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+}): string | null {
+  if (!/^[A-Za-z]{2}$/.test(input.state.trim())) {
+    return "State must be two letters";
+  }
+  if (input.rateBp === null) {
+    return "Rate must be a whole basis point (at most two decimal places of a percent)";
+  }
+  if (input.rateBp < 0 || input.rateBp > 2000) {
+    return "Rate must be between 0% and 20%";
+  }
+  if (!input.effectiveFrom) {
+    return "Start date is required";
+  }
+  if (input.effectiveTo && input.effectiveTo < input.effectiveFrom) {
+    return "End date cannot be before start date";
+  }
+  return null;
+}
+
 // journey_state values at or past Sold: a snapshot-less order in one
 // of these is a legacy order sold before tax tracking existed, not an
 // order still waiting on a calculation.

@@ -1,0 +1,93 @@
+# T4d manual test -- Settings > Tax
+
+Run on localhost:3000 as owner/admin unless a step says otherwise.
+Expected after each save: the page reloads its lists once (no timers), a
+"Saved" note appears for toggles, and server errors show as plain red text.
+
+## A. Access
+- [ ] Settings home shows a "Tax" card; click it -> /settings/tax loads.
+- [ ] Status strip at top reads: Tax is OFF / no rates found / no GOODS
+      rule (fresh company) -- plain words, no codes.
+
+## B. Provider
+- [ ] Radio: "Manual rates", "Tax provider (coming soon)" (greyed out),
+      "Off". Off is selected.
+- [ ] Amber note under the radio: "Returns and refunds do not return tax
+      yet. Do not turn this on for live orders." (Always visible while
+      REFUNDS_TAX_READY is false.)
+- [ ] Select "Manual rates" -> confirm dialog: "Turning on tax changes
+      what customers owe on new and edited orders. Orders already sold
+      are not changed." Confirm -> status strip flips to "Tax is ON".
+- [ ] Origin state: type "co", Save -> stored uppercase; reload page,
+      still shows CO.
+- [ ] Select "Off" -> saves immediately (no confirm), strip reads
+      "Tax is OFF".
+
+## C. Quick start preset (visible only with no charge-type rules)
+- [ ] With a fresh company the "Quick start" section shows; click
+      "Apply Colorado preset" -> confirm -> strip now reads "GOODS rule
+      found" and the section disappears on reload.
+- [ ] Manual rates table now has the Colorado state rows (2.900%).
+
+## D. Manual rates
+- [ ] Add: State C, rate 2.9 -> red error "State must be two letters".
+- [ ] Add: State CO, rate 21 -> red error "Rate must be between 0% and 20%".
+- [ ] Add: State CO, rate 0.001 -> red error about whole basis points.
+- [ ] Add: State CO, rate 2.9, From 2026-01-01, To 2025-12-31 -> red
+      error "End date cannot be before start date".
+- [ ] Add: State CO, jurisdiction CITY, rate 4.5, From today, To blank ->
+      row appears as 4.500%.
+- [ ] Edit that row -> form fills, change rate to 8.4 -> row shows 8.400%.
+- [ ] "End date" on a row -> To shows today's date.
+- [ ] Note under heading: "Manual rates apply to every address in the
+      state. For delivery to many cities use a tax provider (coming soon)."
+
+## E. Delivery fees
+- [ ] "Apply Colorado delivery fee preset" -> rule appears: CO Retail
+      Delivery Fee, per stop, inactive, schedules 28¢ from 2025-07-01 to
+      2026-06-30 and 31¢ from 2026-07-01.
+- [ ] Check "Fee applies to exempt orders" before applying -> applies to
+      the created rule (not editable after; row text says so).
+- [ ] Toggle Active -> "Saved" appears beside the rule; reload -> still on.
+- [ ] Toggle Absorbed -> "Saved"; reload -> still on.
+- [ ] Schedules listed read-only; no schedule editor.
+
+## F. Exempt reasons
+- [ ] "Load standard reasons" -> ACIMA_RESALE, NONPROFIT, GOVERNMENT,
+      OTHER appear with kind and flags.
+- [ ] ACIMA_RESALE shows amber "no Acima certificate on file".
+- [ ] Edit a label inline, click away -> saves; reload keeps new label.
+- [ ] Toggle cert#/note/manager/enabled -> "Saved" beside the row; reload
+      keeps state.
+
+## G. Partner certificate
+- [ ] "Add a partner certificate" -> partner name "Acima", cert number,
+      optional state/expiration -> Save -> ACIMA_RESALE row turns green
+      "partner certificate on file (Acima)".
+- [ ] Empty partner name -> red "Partner name is required".
+
+## H. Non-admin access
+- [ ] Log in as a staff account without tax.manage -> /settings/tax shows
+      only "You do not have access to this page." (no sections, no
+      redirect loop).
+
+## I. Order screens react
+- [ ] Provider ON: open a journey workspace -> PricingTotals shows
+      Subtotal, Tax row, Total (snapshot orders get jurisdictions on
+      expand).
+- [ ] Provider OFF: reload workspace -> tax/fee rows and chips gone;
+      Total = price on orders with no snapshot. Orders that already have
+      a snapshot still show their rows.
+- [ ] Provider back ON.
+
+## J. No polling
+- [ ] Network panel open on /settings/tax for 30s: only the initial load
+      and post-save refreshes; no repeating requests.
+
+## K. Errors in plain words
+- [ ] Block one RPC (e.g. revoke momentarily or watch a 403 on non-admin
+      attempt) -> error box shows the server message, nothing crashes.
+
+## L. Regression
+- [ ] Board opens, workspace opens, Record Payment sheet opens -- no new
+      console errors, pricing block unchanged from T4a behavior.

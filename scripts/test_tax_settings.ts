@@ -1,0 +1,144 @@
+// In-process checks for the T4d settings helpers in
+// lib/journeys/taxTotals. Run: npx tsx scripts/test_tax_settings.ts
+//
+// Covers percent <-> basis points round trips, the whole-basis-point
+// rule, manual rate validation, and cents formatting.
+
+import {
+  bpToPercentString,
+  formatCents,
+  percentStringToBp,
+  validateManualRate,
+} from "../lib/journeys/taxTotals";
+
+let failures = 0;
+function check(name: string, ok: boolean, detail = "") {
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`);
+  if (!ok) failures += 1;
+}
+
+// --- percent to basis points --------------------------------------------------
+
+check("0.1% -> 10bp", percentStringToBp("0.1") === 10);
+check("2.9% -> 290bp", percentStringToBp("2.9") === 290);
+check("4.5% -> 450bp", percentStringToBp("4.5") === 450);
+check("8.4% -> 840bp", percentStringToBp("8.4") === 840);
+check(
+  "0.001% is 0.1bp and rejected",
+  percentStringToBp("0.001") === null,
+  `${percentStringToBp("0.001")}`
+);
+check("0.010% is 1bp and stored", percentStringToBp("0.010") === 1);
+check("blank rejected", percentStringToBp("") === null);
+check("non-numeric rejected", percentStringToBp("abc") === null);
+check("negative rejected", percentStringToBp("-1") === null);
+
+// --- basis points to percent ---------------------------------------------------
+
+check("10bp -> 0.100%", bpToPercentString(10) === "0.100");
+check("290bp -> 2.900%", bpToPercentString(290) === "2.900");
+check("450bp -> 4.500%", bpToPercentString(450) === "4.500");
+check("840bp -> 8.400%", bpToPercentString(840) === "8.400");
+check("1bp -> 0.010%", bpToPercentString(1) === "0.010");
+
+// round trip
+for (const bp of [0, 1, 10, 31, 50, 290, 450, 840, 2000]) {
+  check(
+    `round trip ${bp}bp`,
+    percentStringToBp(bpToPercentString(bp)) === bp
+  );
+}
+
+// --- validation ----------------------------------------------------------------
+
+check(
+  "valid state rate",
+  validateManualRate({
+    state: "CO",
+    rateBp: 290,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) === null
+);
+check(
+  "state must be two letters",
+  validateManualRate({
+    state: "COL",
+    rateBp: 290,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) === "State must be two letters"
+);
+check(
+  "one letter rejected",
+  validateManualRate({
+    state: "C",
+    rateBp: 290,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) === "State must be two letters"
+);
+check(
+  "rate above 20% rejected",
+  validateManualRate({
+    state: "CO",
+    rateBp: 2001,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) === "Rate must be between 0% and 20%"
+);
+check(
+  "rate at exactly 20% allowed",
+  validateManualRate({
+    state: "CO",
+    rateBp: 2000,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) === null
+);
+check(
+  "non-whole bp rejected",
+  validateManualRate({
+    state: "CO",
+    rateBp: null,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) !== null
+);
+check(
+  "missing start date rejected",
+  validateManualRate({
+    state: "CO",
+    rateBp: 290,
+    effectiveFrom: "",
+    effectiveTo: null,
+  }) === "Start date is required"
+);
+check(
+  "end before start rejected",
+  validateManualRate({
+    state: "CO",
+    rateBp: 290,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: "2025-12-31",
+  }) === "End date cannot be before start date"
+);
+check(
+  "same-day window allowed",
+  validateManualRate({
+    state: "CO",
+    rateBp: 290,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: "2026-01-01",
+  }) === null
+);
+
+// --- cents formatting ------------------------------------------------------------
+
+check("cents format", formatCents(31) === "$0.31");
+check("cents format dollars", formatCents(8400) === "$84.00");
+check("cents format zero", formatCents(0) === "$0.00");
+check("cents format negative", formatCents(-50) === "-$0.50");
+
+console.log(failures === 0 ? "\nAll checks passed" : `\n${failures} FAILURES`);
+process.exit(failures === 0 ? 0 : 1);

@@ -97,6 +97,16 @@ export default async function SettingsPage() {
               Configure financing tiers, accessory suggestions, and bundles.
             </p>
           </Link>
+
+          <Link
+            href="/settings/tax"
+            className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm transition hover:border-brand-500 hover:bg-brand-50"
+          >
+            <h2 className="text-lg font-semibold text-slate-900">Tax</h2>
+            <p className="mt-2 text-sm text-slate-500">
+              Tax provider, state rates, delivery fees, and exempt reasons.
+            </p>
+          </Link>
         </div>
       </div>
     </main>

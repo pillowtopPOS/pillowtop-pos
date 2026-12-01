@@ -12,6 +12,10 @@ import { localTodayISO } from "@/lib/dates";
 
 export type TaxProvider = "MANUAL" | "TTR" | "NONE";
 
+// T4d: until the refund slice teaches the server to return tax, the
+// settings page warns owners not to enable tax on live orders.
+export const REFUNDS_TAX_READY = false;
+
 // Read once per session. A failed read fails OPEN as tax-capable:
 // the due math below equals price whenever no snapshot exists, so
 // showing the rows is the safer error than silently hiding them.
@@ -152,4 +156,268 @@ export async function fetchOrderTaxEvents(
   } catch {
     return [];
   }
+}
+
+// ============================================================
+// Settings > Tax reads and writes (T4d). Every write goes through
+// the 190-193 RPCs; the server is the authority and enforces
+// tax.manage on each one. Callers throw on error and show the
+// server message verbatim.
+// ============================================================
+
+export type CompanyTaxSettings = {
+  tax_ids: unknown;
+  default_provider: TaxProvider;
+  origin_state: string | null;
+  updated_at: string;
+};
+
+export async function fetchCompanyTaxSettings(): Promise<CompanyTaxSettings | null> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("get_company_tax_settings");
+  if (error) throw new Error(error.message);
+  const row = Array.isArray(data) ? data[0] : data;
+  return (row as CompanyTaxSettings) ?? null;
+}
+
+export async function saveCompanyTaxSettings(input: {
+  tax_ids: unknown;
+  default_provider: TaxProvider;
+  origin_state: string | null;
+}): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("upsert_company_tax_settings", {
+    p_tax_ids: input.tax_ids ?? [],
+    p_default_provider: input.default_provider,
+    p_origin_state: input.origin_state,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export type ChargeTypeRule = {
+  charge_type: string;
+  rule: string;
+  fixed_rate_bp: number | null;
+  fallback_rule: string | null;
+  fallback_rate_bp: number | null;
+  provider_product_id: string | null;
+  counts_toward_commission: boolean;
+  enabled: boolean;
+  overrides: unknown;
+};
+
+export async function fetchChargeTypeRules(): Promise<ChargeTypeRule[]> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("list_charge_type_tax_rules");
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ChargeTypeRule[];
+}
+
+export async function applyTaxPreset(preset: string): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("apply_tax_preset", {
+    p_preset: preset,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export type ManualTaxRate = {
+  id: string;
+  region: string;
+  jurisdiction: string;
+  rate_bp: number;
+  effective_from: string;
+  effective_to: string | null;
+  notes: string | null;
+};
+
+export async function fetchManualRates(): Promise<ManualTaxRate[]> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("list_manual_tax_rates");
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ManualTaxRate[];
+}
+
+export async function saveManualRate(input: {
+  id: string | null;
+  region: string;
+  jurisdiction: string;
+  rate_bp: number;
+  effective_from: string;
+  effective_to: string | null;
+  notes: string | null;
+}): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("upsert_manual_tax_rate", {
+    p_id: input.id,
+    p_region: input.region,
+    p_jurisdiction: input.jurisdiction,
+    p_rate_bp: input.rate_bp,
+    p_effective_from: input.effective_from,
+    p_effective_to: input.effective_to,
+    p_notes: input.notes,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export type DeliveryFeeSchedule = {
+  id: string;
+  amount_cents: number;
+  effective_from: string;
+  effective_to: string | null;
+};
+
+export type DeliveryFeeRule = {
+  id: string;
+  preset_key: string | null;
+  state: string;
+  legal_label: string;
+  basis: string;
+  min_taxable_goods_cents: number;
+  fee_taxable: boolean;
+  absorbed: boolean;
+  active: boolean;
+  schedules: DeliveryFeeSchedule[];
+};
+
+export async function fetchDeliveryFeeRules(): Promise<DeliveryFeeRule[]> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("list_delivery_fee_rules");
+  if (error) throw new Error(error.message);
+  return (data ?? []) as DeliveryFeeRule[];
+}
+
+export async function saveDeliveryFeeRule(rule: DeliveryFeeRule): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("upsert_delivery_fee_rule", {
+    p_id: rule.id,
+    p_preset_key: rule.preset_key,
+    p_state: rule.state,
+    p_legal_label: rule.legal_label,
+    p_basis: rule.basis,
+    p_min_taxable_goods_cents: rule.min_taxable_goods_cents,
+    p_fee_taxable: rule.fee_taxable,
+    p_absorbed: rule.absorbed,
+    p_active: rule.active,
+  });
+  if (error) throw new Error(error.message);
+}
+
+// The 3-arg overload (193:1971) also sets fee_applies_to_exempt_orders
+// on the preset row; that flag has no other write path in v1.
+export async function applyDeliveryFeePreset(input: {
+  preset: string;
+  active: boolean;
+  appliesToExempt: boolean;
+}): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("apply_delivery_fee_preset", {
+    p_preset: input.preset,
+    p_active: input.active,
+    p_fee_applies_to_exempt_orders: input.appliesToExempt,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export type ExemptReason = {
+  id: string;
+  code: string;
+  label: string;
+  kind: "PARTNER_RESALE" | "CUSTOMER_CERT" | "OTHER";
+  requires_certificate_number: boolean;
+  requires_manager: boolean;
+  requires_note: boolean;
+  partner_name: string | null;
+  partner_certificate_on_file: boolean;
+  certificate_id: string | null;
+  active: boolean;
+  sort_order: number;
+};
+
+// Direct select: tax_exempt_reasons has an own-company select policy
+// (192); writes go through upsert_exempt_reason only.
+export async function fetchExemptReasons(): Promise<ExemptReason[]> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("tax_exempt_reasons")
+    .select(
+      "id, code, label, kind, requires_certificate_number, requires_manager, requires_note, partner_name, partner_certificate_on_file, certificate_id, active, sort_order"
+    )
+    .order("sort_order", { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ExemptReason[];
+}
+
+export async function applyExemptReasonsPreset(): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("apply_exempt_reasons_preset");
+  if (error) throw new Error(error.message);
+}
+
+export async function saveExemptReason(r: ExemptReason): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("upsert_exempt_reason", {
+    p_id: r.id,
+    p_code: r.code,
+    p_label: r.label,
+    p_kind: r.kind,
+    p_requires_certificate_number: r.requires_certificate_number,
+    p_requires_manager: r.requires_manager,
+    p_requires_note: r.requires_note,
+    p_partner_name: r.partner_name,
+    p_partner_certificate_on_file: r.partner_certificate_on_file,
+    p_certificate_id: r.certificate_id,
+    p_active: r.active,
+    p_sort_order: r.sort_order,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export type ExemptionCertificate = {
+  id: string;
+  customer_id: string | null;
+  partner_name: string | null;
+  cert_type: string;
+  cert_number: string | null;
+  state: string | null;
+  expires_on: string | null;
+  scope: string;
+  document_path: string | null;
+};
+
+export async function fetchExemptionCertificates(): Promise<
+  ExemptionCertificate[]
+> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("list_exemption_certificates", {
+    p_customer_id: null,
+  });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as ExemptionCertificate[];
+}
+
+export async function saveExemptionCertificate(input: {
+  id: string | null;
+  customer_id: string | null;
+  cert_type: string;
+  cert_number: string | null;
+  state: string | null;
+  expires_on: string | null;
+  scope: string | null;
+  document_path: string | null;
+  partner_name: string | null;
+}): Promise<void> {
+  const supabase = createClient();
+  const { error } = await supabase.rpc("upsert_exemption_certificate", {
+    p_id: input.id,
+    p_customer_id: input.customer_id,
+    p_cert_type: input.cert_type,
+    p_cert_number: input.cert_number,
+    p_state: input.state,
+    p_expires_on: input.expires_on,
+    p_scope: input.scope,
+    p_document_path: input.document_path,
+    p_partner_name: input.partner_name,
+  });
+  if (error) throw new Error(error.message);
 }
