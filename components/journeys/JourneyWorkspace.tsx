@@ -40,6 +40,7 @@ import {
 import {
   aggregateJurisdictions,
   eventsRefreshKey,
+  shouldAutoCalculateTax,
   SOLD_OR_LATER_STATES,
 } from "@/lib/journeys/taxTotals";
 import PricingTotals from "@/components/PricingTotals";
@@ -863,8 +864,51 @@ export default function JourneyWorkspace({
   // effect closure still applies while the latest effect is live.
   const taxFetchRef = useRef({ running: false, dirty: false });
   const taxAliveRef = useRef(false);
+  // T4d-2: unsold manual orders with no snapshot get one silent
+  // calculation per journey per session (per price; a price change
+  // means the lines changed). Provider/view go in refs so whichever
+  // lands second still sees the other. The attempt is recorded before
+  // the call so a failure can never loop; the chip falls back to the
+  // existing "Not calculated" text.
+  const taxProviderRef = useRef<TaxProvider | null>(null);
+  const latestTaxViewRef = useRef<JourneyTaxView | null>(null);
+  const autoCalcRef = useRef({
+    attempts: new Set<string>(),
+    running: false,
+  });
+  const [taxCalculating, setTaxCalculating] = useState(false);
   useEffect(() => {
     taxAliveRef.current = true;
+    const maybeAutoCalculate = (view: JourneyTaxView | null) => {
+      const attemptKey = `${journey.id}:${journey.price}`;
+      if (
+        autoCalcRef.current.running ||
+        !shouldAutoCalculateTax({
+          provider: taxProviderRef.current,
+          hasSnapshot: view?.snapshot != null,
+          journeyState: journey.current_state,
+          alreadyAttempted: autoCalcRef.current.attempts.has(attemptKey),
+        })
+      ) {
+        return;
+      }
+      autoCalcRef.current.attempts.add(attemptKey);
+      autoCalcRef.current.running = true;
+      setTaxCalculating(true);
+      recalculateOrderTax(journey.id)
+        .then(() => fetchJourneyTaxView(journey.id))
+        .then((v) => {
+          if (taxAliveRef.current && v) {
+            latestTaxViewRef.current = v;
+            setTaxView(v);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          autoCalcRef.current.running = false;
+          if (taxAliveRef.current) setTaxCalculating(false);
+        });
+    };
     const run = () => {
       if (taxFetchRef.current.running) {
         taxFetchRef.current.dirty = true;
@@ -873,7 +917,11 @@ export default function JourneyWorkspace({
       taxFetchRef.current.running = true;
       fetchJourneyTaxView(journey.id)
         .then((v) => {
-          if (taxAliveRef.current && v) setTaxView(v);
+          if (v) {
+            latestTaxViewRef.current = v;
+            if (taxAliveRef.current) setTaxView(v);
+          }
+          maybeAutoCalculate(v);
         })
         .catch(() => {})
         .finally(() => {
@@ -886,7 +934,9 @@ export default function JourneyWorkspace({
     };
     fetchTaxProvider()
       .then((p) => {
+        taxProviderRef.current = p;
         if (taxAliveRef.current) setTaxProvider(p);
+        maybeAutoCalculate(latestTaxViewRef.current);
       })
       .catch(() => {});
     run();
@@ -894,7 +944,7 @@ export default function JourneyWorkspace({
       taxAliveRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [journey.id, journey.price, taxEventsKey]);
+  }, [journey.id, journey.price, journey.current_state, taxEventsKey]);
   useEffect(() => {
     let alive = true;
     fetchJourneyReturnActions(journey.id, events)
@@ -3115,6 +3165,7 @@ export default function JourneyWorkspace({
                           exempt={taxView?.snapshot?.exempt === true}
                           exemptLabel={taxView?.exempt_reason_label ?? null}
                           exemptedByName={taxView?.exempted_by_name ?? null}
+                          calculating={taxCalculating}
                           onRecalculate={
                             taxProvider === "MANUAL" &&
                             (taxView?.is_stale ||

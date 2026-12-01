@@ -24,10 +24,15 @@ Expected after each save: the page reloads its lists once (no timers), a
       "Tax is OFF".
 
 ## C. Quick start preset (visible only with no charge-type rules)
-- [ ] With a fresh company the "Quick start" section shows; click
-      "Apply Colorado preset" -> confirm -> strip now reads "GOODS rule
-      found" and the section disappears on reload.
-- [ ] Manual rates table now has the Colorado state rows (2.900%).
+- [ ] With a fresh company the "Quick start" section shows; its text
+      reads "Loads the Colorado charge-type rules (goods taxable,
+      delivery and most services not taxable). It does not load tax
+      rates. Add your rates below."
+- [ ] Click "Apply Colorado preset" -> confirm -> strip now reads
+      "GOODS rule found" and the section disappears on reload.
+- [ ] No rates are loaded by the preset; under Manual rates an amber
+      line shows "No rates yet. Tax will show as not set up until you
+      add rates." It disappears once a rate row exists.
 
 ## D. Manual rates
 - [ ] Add: State C, rate 2.9 -> red error "State must be two letters".
@@ -38,7 +43,8 @@ Expected after each save: the page reloads its lists once (no timers), a
 - [ ] Add: State CO, jurisdiction CITY, rate 4.5, From today, To blank ->
       row appears as 4.500%.
 - [ ] Edit that row -> form fills, change rate to 8.4 -> row shows 8.400%.
-- [ ] "End date" on a row -> To shows today's date.
+- [ ] "End date" on a row -> To cell shows "Ends YYYY-MM-DD" (today or
+      later). A row with a past end date shows "Ended".
 - [ ] Note under heading: "Manual rates apply to every address in the
       state. For delivery to many cities use a tax provider (coming soon)."
 
@@ -46,8 +52,11 @@ Expected after each save: the page reloads its lists once (no timers), a
 - [ ] "Apply Colorado delivery fee preset" -> rule appears: CO Retail
       Delivery Fee, per stop, inactive, schedules 28¢ from 2025-07-01 to
       2026-06-30 and 31¢ from 2026-07-01.
-- [ ] Check "Fee applies to exempt orders" before applying -> applies to
-      the created rule (not editable after; row text says so).
+- [ ] Check "Fee applies to exempt orders" before applying -> the rule
+      shows "Applies to exempt orders: Yes" after apply. Apply it again
+      unchecked -> "No". A rule loaded fresh from the server shows
+      "not readable (list RPC does not return it yet)" until a migration
+      exposes the flag.
 - [ ] Toggle Active -> "Saved" appears beside the rule; reload -> still on.
 - [ ] Toggle Absorbed -> "Saved"; reload -> still on.
 - [ ] Schedules listed read-only; no schedule editor.
@@ -79,6 +88,21 @@ Expected after each save: the page reloads its lists once (no timers), a
       Total = price on orders with no snapshot. Orders that already have
       a snapshot still show their rows.
 - [ ] Provider back ON.
+
+## I2. Auto-calculate (provider MANUAL)
+- [ ] Open a workspace on an unsold order (Working / Follow Up etc.)
+      with no snapshot -> chip briefly shows "Calculating tax...", then
+      tax rows appear. Network panel: exactly ONE
+      recalculate_order_tax_manual call for that journey per page load
+      even while the board re-renders.
+- [ ] Edit the order's line items (price changes) and reopen -> one
+      more recalculate call, not a loop.
+- [ ] A sold-state order with no snapshot still shows "Sold before tax
+      tracking, no tax on file"; no recalculate call is made.
+- [ ] Record Payment sheet on an unsold no-snapshot order -> the
+      remaining balance includes the new tax (due cents refetched after
+      the silent recalculate); a failed recalculate still lets payment
+      through.
 
 ## J. No polling
 - [ ] Network panel open on /settings/tax for 30s: only the initial load

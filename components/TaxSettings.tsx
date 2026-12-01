@@ -179,7 +179,11 @@ export default function TaxSettings() {
           />
         )}
 
-        <RatesSection rates={rates} onSaved={load} />
+        <RatesSection
+          rates={rates}
+          rulesExist={rules.length > 0}
+          onSaved={load}
+        />
         <FeesSection
           fees={fees}
           flash={flash}
@@ -323,7 +327,8 @@ function PresetSection({ onSaved }: { onSaved: () => Promise<void> }) {
     <Section title="Quick start">
       <p className="mt-1 text-sm text-slate-600">
         Loads the Colorado charge-type rules (goods taxable, delivery and
-        most services not taxable) and the state manual rate rows.
+        most services not taxable). It does not load tax rates. Add your
+        rates below.
       </p>
       <button
         disabled={busy}
@@ -336,7 +341,7 @@ function PresetSection({ onSaved }: { onSaved: () => Promise<void> }) {
       {confirm && (
         <ConfirmModal
           title="Apply Colorado preset?"
-          message="This writes the Colorado charge-type rules and state rates. Existing rules are updated, not duplicated."
+          message="This writes the Colorado charge-type rules (goods taxable, delivery and most services not taxable). It does not load tax rates; add your rates below."
           actionLabel="Apply preset"
           danger={false}
           busy={busy}
@@ -372,14 +377,17 @@ const EMPTY_RATE_FORM = {
 
 function RatesSection({
   rates,
+  rulesExist,
   onSaved,
 }: {
   rates: ManualTaxRate[];
+  rulesExist: boolean;
   onSaved: () => Promise<void>;
 }) {
   const [form, setForm] = useState(EMPTY_RATE_FORM);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const today = localTodayISO();
 
   const rateBp = percentStringToBp(form.ratePct);
   const validation = validateManualRate({
@@ -439,6 +447,11 @@ function RatesSection({
         Manual rates apply to every address in the state. For delivery to
         many cities use a tax provider (coming soon).
       </p>
+      {rulesExist && rates.length === 0 && (
+        <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
+          No rates yet. Tax will show as not set up until you add rates.
+        </p>
+      )}
       <table className="mt-3 w-full text-sm">
         <thead>
           <tr className="text-left text-xs uppercase tracking-wide text-slate-500">
@@ -457,7 +470,15 @@ function RatesSection({
               <td className="py-1.5">{r.jurisdiction || "State rate"}</td>
               <td className="py-1.5">{bpToPercentString(r.rate_bp)}%</td>
               <td className="py-1.5">{r.effective_from}</td>
-              <td className="py-1.5">{r.effective_to ?? "open"}</td>
+              <td className="py-1.5">
+                {r.effective_to === null ? (
+                  "open"
+                ) : r.effective_to < today ? (
+                  <span className="text-slate-400">Ended</span>
+                ) : (
+                  `Ends ${r.effective_to}`
+                )}
+              </td>
               <td className="py-1.5 text-right">
                 <button
                   className="text-xs text-brand-600 hover:underline"
@@ -587,6 +608,15 @@ function FeesSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [presetExempt, setPresetExempt] = useState(false);
+  // fee_applies_to_exempt_orders is written by the 3-arg
+  // apply_delivery_fee_preset but is not returned by
+  // list_delivery_fee_rules (the RPC predates the column) and the table
+  // itself is not selectable, so the flag is only known for a preset
+  // applied in this session. Everything else shows as not readable
+  // rather than guessing.
+  const [knownExempt, setKnownExempt] = useState<Record<string, boolean>>(
+    {}
+  );
 
   async function toggle(rule: DeliveryFeeRule, patch: Partial<DeliveryFeeRule>) {
     setBusy(true);
@@ -611,6 +641,7 @@ function FeesSection({
         active: false,
         appliesToExempt: presetExempt,
       });
+      setKnownExempt((cur) => ({ ...cur, CO_RDF: presetExempt }));
       await onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Apply failed");
@@ -661,9 +692,11 @@ function FeesSection({
             </label>
             <span className="text-slate-500">
               Applies to exempt orders:{" "}
-              {f.preset_key
-                ? "set when the preset is applied (not editable in v1)"
-                : "not available for custom rules"}
+              {f.preset_key != null && knownExempt[f.preset_key] !== undefined
+                ? knownExempt[f.preset_key]
+                  ? "Yes"
+                  : "No"
+                : "not readable (list RPC does not return it yet)"}
             </span>
           </div>
           <div className="mt-2 text-xs text-slate-500">

@@ -8,6 +8,8 @@ import {
   bpToPercentString,
   formatCents,
   percentStringToBp,
+  shouldAutoCalculateTax,
+  SOLD_OR_LATER_STATES,
   validateManualRate,
 } from "../lib/journeys/taxTotals";
 
@@ -139,6 +141,80 @@ check("cents format", formatCents(31) === "$0.31");
 check("cents format dollars", formatCents(8400) === "$84.00");
 check("cents format zero", formatCents(0) === "$0.00");
 check("cents format negative", formatCents(-50) === "-$0.50");
+
+// --- auto-calculate decision (T4d-2) ------------------------------------------
+
+// Happy path: manual provider, unsold state, no snapshot, not attempted.
+check(
+  "auto-calc: manual + unsold + no snapshot",
+  shouldAutoCalculateTax({
+    provider: "MANUAL",
+    hasSnapshot: false,
+    journeyState: "Working",
+    alreadyAttempted: false,
+  }) === true
+);
+
+// Provider gating: only MANUAL calculates.
+for (const p of ["NONE", "TTR", null]) {
+  check(
+    `auto-calc: provider ${p} never fires`,
+    shouldAutoCalculateTax({
+      provider: p,
+      hasSnapshot: false,
+      journeyState: "Working",
+      alreadyAttempted: false,
+    }) === false
+  );
+}
+
+// An existing snapshot never triggers a recalculate.
+check(
+  "auto-calc: snapshot present never fires",
+  shouldAutoCalculateTax({
+    provider: "MANUAL",
+    hasSnapshot: true,
+    journeyState: "Working",
+    alreadyAttempted: false,
+  }) === false
+);
+
+// Sold-or-later states never trigger: missing snapshot means legacy.
+for (const s of Array.from(SOLD_OR_LATER_STATES)) {
+  check(
+    `auto-calc: sold-or-later ${s} never fires`,
+    shouldAutoCalculateTax({
+      provider: "MANUAL",
+      hasSnapshot: false,
+      journeyState: s,
+      alreadyAttempted: false,
+    }) === false
+  );
+}
+
+// Pre-sold states do trigger.
+for (const s of ["Working", "Follow Up", "Needs Review"]) {
+  check(
+    `auto-calc: pre-sold ${s} fires`,
+    shouldAutoCalculateTax({
+      provider: "MANUAL",
+      hasSnapshot: false,
+      journeyState: s,
+      alreadyAttempted: false,
+    }) === true
+  );
+}
+
+// The once-per-session guard blocks repeats regardless of inputs.
+check(
+  "auto-calc: already attempted never fires",
+  shouldAutoCalculateTax({
+    provider: "MANUAL",
+    hasSnapshot: false,
+    journeyState: "Working",
+    alreadyAttempted: true,
+  }) === false
+);
 
 console.log(failures === 0 ? "\nAll checks passed" : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

@@ -75,6 +75,7 @@ export default function PricingTotals({
   exemptLabel = null,
   exemptedByName = null,
   onRecalculate,
+  calculating = false,
   dense = false,
 }: {
   subtotalCents: number;
@@ -98,6 +99,9 @@ export default function PricingTotals({
   exemptedByName?: string | null;
   // Shown on the stale chip when set; payment is never blocked on it.
   onRecalculate?: () => void;
+  // T4d-2: replaces "Not calculated" while the silent first
+  // calculation is in flight.
+  calculating?: boolean;
   dense?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -117,14 +121,17 @@ export default function PricingTotals({
       ? effectiveTotalCents - paidCents
       : balanceCents;
 
-  const chip = taxChip({
-    providerEnabled: showTax,
-    hasSnapshot,
-    status,
-    isStale,
-    frozen,
-    soldState,
-  });
+  const chip =
+    calculating && !hasSnapshot && !soldState
+      ? ({ text: "Calculating tax...", tone: "info" } as const)
+      : taxChip({
+          providerEnabled: showTax,
+          hasSnapshot,
+          status,
+          isStale,
+          frozen,
+          soldState,
+        });
 
   const visibleFees = showTax ? fees : [];
   const visibleLines = showTax ? taxLines : [];

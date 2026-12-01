@@ -113,6 +113,23 @@ export function validateManualRate(input: {
   return null;
 }
 
+// T4d-2: an unsold order on the manual provider with no snapshot gets
+// one silent recalculate_order_tax_manual per journey per session
+// (per price, since a price change means the lines changed). Sold-or-
+// later orders are excluded: their missing snapshot means they predate
+// tax tracking, and TTR/NONE never call the manual RPC.
+export function shouldAutoCalculateTax(input: {
+  provider: string | null;
+  hasSnapshot: boolean;
+  journeyState: string;
+  alreadyAttempted: boolean;
+}): boolean {
+  if (input.alreadyAttempted) return false;
+  if (input.provider !== "MANUAL") return false;
+  if (input.hasSnapshot) return false;
+  return !SOLD_OR_LATER_STATES.has(input.journeyState);
+}
+
 // journey_state values at or past Sold: a snapshot-less order in one
 // of these is a legacy order sold before tax tracking existed, not an
 // order still waiting on a calculation.

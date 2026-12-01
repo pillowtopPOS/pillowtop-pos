@@ -81,6 +81,7 @@ import {
   fetchTaxProvider,
   recalculateOrderTax,
 } from "@/lib/journeys/tax";
+import { shouldAutoCalculateTax } from "@/lib/journeys/taxTotals";
 import {
   fetchJourneyReturnActions,
   fetchOpenTrialActions,
@@ -292,6 +293,10 @@ function BoardContent() {
     dueCents: number;
     stale: boolean;
   } | null>(null);
+  // T4d-2: silent first calculation for unsold manual orders with no
+  // snapshot. Keyed journeyId:price so a line-item change (which moves
+  // price) earns one more attempt; failures never retry or block.
+  const autoCalcAttempted = useRef<Set<string>>(new Set());
   // Everything the completion dialog lists under "What you are handing
   // over": line items, per-variant requirement status, and the booked
   // delivery date. Fetched fresh each time the dialog opens; status is
@@ -674,6 +679,28 @@ function BoardContent() {
           if (view?.is_stale && provider === "MANUAL") {
             await recalculateOrderTax(journeyId);
             view = await fetchJourneyTaxView(journeyId);
+          } else if (
+            shouldAutoCalculateTax({
+              provider,
+              hasSnapshot: view?.snapshot != null,
+              journeyState: pendingTransition.journey.current_state,
+              alreadyAttempted: autoCalcAttempted.current.has(
+                `${journeyId}:${pendingTransition.journey.price}`
+              ),
+            })
+          ) {
+            // T4d-2: first calculation for an unsold manual order with
+            // no snapshot. Attempted is recorded before the call so a
+            // failure can never loop; payment is never blocked on tax.
+            autoCalcAttempted.current.add(
+              `${journeyId}:${pendingTransition.journey.price}`
+            );
+            try {
+              await recalculateOrderTax(journeyId);
+              view = await fetchJourneyTaxView(journeyId);
+            } catch {
+              // Leave view as-is; the due read below still runs.
+            }
           }
           stale = view?.is_stale ?? false;
         }
