@@ -608,15 +608,6 @@ function FeesSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [presetExempt, setPresetExempt] = useState(false);
-  // fee_applies_to_exempt_orders is written by the 3-arg
-  // apply_delivery_fee_preset but is not returned by
-  // list_delivery_fee_rules (the RPC predates the column) and the table
-  // itself is not selectable, so the flag is only known for a preset
-  // applied in this session. Everything else shows as not readable
-  // rather than guessing.
-  const [knownExempt, setKnownExempt] = useState<Record<string, boolean>>(
-    {}
-  );
 
   async function toggle(rule: DeliveryFeeRule, patch: Partial<DeliveryFeeRule>) {
     setBusy(true);
@@ -641,7 +632,6 @@ function FeesSection({
         active: false,
         appliesToExempt: presetExempt,
       });
-      setKnownExempt((cur) => ({ ...cur, CO_RDF: presetExempt }));
       await onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Apply failed");
@@ -692,11 +682,7 @@ function FeesSection({
             </label>
             <span className="text-slate-500">
               Applies to exempt orders:{" "}
-              {f.preset_key != null && knownExempt[f.preset_key] !== undefined
-                ? knownExempt[f.preset_key]
-                  ? "Yes"
-                  : "No"
-                : "not readable (list RPC does not return it yet)"}
+              {f.fee_applies_to_exempt_orders ? "Yes" : "No"}
             </span>
           </div>
           <div className="mt-2 text-xs text-slate-500">

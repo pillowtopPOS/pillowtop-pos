@@ -40,6 +40,7 @@ import {
 import {
   aggregateJurisdictions,
   autoCalcAttemptKey,
+  clearAutoCalcAttempted,
   eventsRefreshKey,
   hasAutoCalcAttempted,
   markAutoCalcAttempted,
@@ -906,6 +907,10 @@ export default function JourneyWorkspace({
       recalculateOrderTax(journey.id)
         .then(() => fetchJourneyTaxView(journey.id))
         .then((v) => {
+          // A success with a fresh view retires the attempt so an
+          // edit back to this price recalculates silently again; a
+          // failure keeps the key so re-renders never retry.
+          if (v && !v.is_stale) clearAutoCalcAttempted(attemptKey);
           if (taxAliveRef.current && v) {
             latestTaxViewRef.current = v;
             setTaxView(v);

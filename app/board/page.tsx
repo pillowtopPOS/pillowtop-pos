@@ -83,6 +83,7 @@ import {
 } from "@/lib/journeys/tax";
 import {
   autoCalcAttemptKey,
+  clearAutoCalcAttempted,
   hasAutoCalcAttempted,
   markAutoCalcAttempted,
   shouldAutoCalculateTax,
@@ -707,6 +708,17 @@ function BoardContent() {
             try {
               await recalculateOrderTax(journeyId);
               view = await fetchJourneyTaxView(journeyId);
+              // Success with a fresh view retires the attempt so an
+              // edit back to this price recalculates again; a failure
+              // keeps the key so reopening does not retry.
+              if (view && !view.is_stale) {
+                clearAutoCalcAttempted(
+                  autoCalcAttemptKey(
+                    journeyId,
+                    pendingTransition.journey.price
+                  )
+                );
+              }
             } catch {
               // Leave view as-is; the due read below still runs.
             }

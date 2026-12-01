@@ -1,12 +1,14 @@
 // In-process checks for the T4d settings helpers in
 // lib/journeys/taxTotals. Run: npx tsx scripts/test_tax_settings.ts
 //
-// Covers percent <-> basis points round trips, the whole-basis-point
-// rule, manual rate validation, and cents formatting.
+// Covers percent <-> basis points round trips (fractional bp since
+// migration 195), manual rate validation, the auto-calc attempt
+// guard, and cents formatting.
 
 import {
   autoCalcAttemptKey,
   bpToPercentString,
+  clearAutoCalcAttempted,
   formatCents,
   hasAutoCalcAttempted,
   markAutoCalcAttempted,
@@ -28,15 +30,27 @@ check("0.1% -> 10bp", percentStringToBp("0.1") === 10);
 check("2.9% -> 290bp", percentStringToBp("2.9") === 290);
 check("4.5% -> 450bp", percentStringToBp("4.5") === 450);
 check("8.4% -> 840bp", percentStringToBp("8.4") === 840);
-check(
-  "0.001% is 0.1bp and rejected",
-  percentStringToBp("0.001") === null,
-  `${percentStringToBp("0.001")}`
-);
+check("8.875% -> 887.5bp", percentStringToBp("8.875") === 887.5);
+check("8.8125% -> 881.25bp", percentStringToBp("8.8125") === 881.25);
+check("0.0001% -> 0.01bp", percentStringToBp("0.0001") === 0.01);
+check("100% -> 10000bp", percentStringToBp("100") === 10000);
+check("1000% -> 100000bp", percentStringToBp("1000") === 100000);
+check("0.001% is 0.1bp and stored", percentStringToBp("0.001") === 0.1);
 check("0.010% is 1bp and stored", percentStringToBp("0.010") === 1);
 check("blank rejected", percentStringToBp("") === null);
 check("non-numeric rejected", percentStringToBp("abc") === null);
 check("negative rejected", percentStringToBp("-1") === null);
+check(
+  "five decimals rejected",
+  percentStringToBp("8.87555") === null
+);
+check(
+  "over 1000% rejected",
+  percentStringToBp("1000.0001") === null
+);
+check("trailing dot rejected", percentStringToBp("8.") === null);
+check("leading dot rejected", percentStringToBp(".5") === null);
+check("scientific rejected", percentStringToBp("1e3") === null);
 
 // --- basis points to percent ---------------------------------------------------
 
@@ -45,12 +59,34 @@ check("290bp -> 2.900%", bpToPercentString(290) === "2.900");
 check("450bp -> 4.500%", bpToPercentString(450) === "4.500");
 check("840bp -> 8.400%", bpToPercentString(840) === "8.400");
 check("1bp -> 0.010%", bpToPercentString(1) === "0.010");
+check("887.5bp -> 8.875%", bpToPercentString(887.5) === "8.875");
+check("881.25bp -> 8.8125%", bpToPercentString(881.25) === "8.8125");
+check("0.01bp -> 0.0001%", bpToPercentString(0.01) === "0.0001");
+check("10000bp -> 100.000%", bpToPercentString(10000) === "100.000");
 
 // round trip
 for (const bp of [0, 1, 10, 31, 50, 290, 450, 840, 2000]) {
   check(
     `round trip ${bp}bp`,
     percentStringToBp(bpToPercentString(bp)) === bp
+  );
+}
+for (const bp of [0.01, 0.1, 31.75, 887.5, 881.25, 1999.99]) {
+  check(
+    `round trip ${bp}bp`,
+    percentStringToBp(bpToPercentString(bp)) === bp
+  );
+}
+// Sampled sweep: every 137th value of 0..100 percent in 0.0001 steps
+// must round-trip through both directions exactly.
+for (let i = 0; i <= 1000000; i += 137) {
+  const pct = (i / 10000).toFixed(4);
+  const bp = i / 100;
+  check(
+    `sweep ${pct}%`,
+    percentStringToBp(pct) === bp &&
+      bpToPercentString(bp) === (i % 10 === 0 ? pct.slice(0, -1) : pct) &&
+      percentStringToBp(bpToPercentString(bp)) === bp
   );
 }
 
@@ -102,13 +138,22 @@ check(
   }) === null
 );
 check(
-  "non-whole bp rejected",
+  "unparseable rate rejected",
   validateManualRate({
     state: "CO",
     rateBp: null,
     effectiveFrom: "2026-01-01",
     effectiveTo: null,
   }) !== null
+);
+check(
+  "fractional rate allowed",
+  validateManualRate({
+    state: "CO",
+    rateBp: 887.5,
+    effectiveFrom: "2026-01-01",
+    effectiveTo: null,
+  }) === null
 );
 check(
   "missing start date rejected",
@@ -264,6 +309,50 @@ check(
 check(
   "guard: other journey produces a fresh key",
   hasAutoCalcAttempted(autoCalcAttemptKey("other-journey", 2000)) === false
+);
+
+// T4d-4: a successful recalc with a fresh view clears the key, so an
+// edit back to a prior price recalculates silently again. A failed
+// recalc keeps the key so re-renders never retry.
+const g2 = "guard-clear-journey";
+const gKey = autoCalcAttemptKey(g2, 2000);
+markAutoCalcAttempted(gKey);
+check("clear-guard: marked", hasAutoCalcAttempted(gKey) === true);
+// Simulated success path: RPC returned and the refetched view is not
+// stale, so the caller clears the key.
+clearAutoCalcAttempted(gKey);
+check(
+  "clear-guard: success clears the key",
+  hasAutoCalcAttempted(gKey) === false
+);
+// After the clear the same journeyId:price may recalculate again
+// (the edit-back-to-prior-price case).
+check(
+  "clear-guard: edit back to prior price recalculates",
+  shouldAutoCalculateTax({
+    provider: "MANUAL",
+    hasSnapshot: true,
+    isStale: true,
+    journeyState: "Working",
+    alreadyAttempted: hasAutoCalcAttempted(autoCalcAttemptKey(g2, 2000)),
+  }) === true
+);
+// Simulated failure path: marked and never cleared.
+const g3 = "guard-fail-journey";
+markAutoCalcAttempted(autoCalcAttemptKey(g3, 2000));
+check(
+  "clear-guard: failure keeps the key",
+  hasAutoCalcAttempted(autoCalcAttemptKey(g3, 2000)) === true
+);
+check(
+  "clear-guard: failed recalc does not retry on re-render",
+  shouldAutoCalculateTax({
+    provider: "MANUAL",
+    hasSnapshot: true,
+    isStale: true,
+    journeyState: "Working",
+    alreadyAttempted: hasAutoCalcAttempted(autoCalcAttemptKey(g3, 2000)),
+  }) === false
 );
 
 console.log(failures === 0 ? "\nAll checks passed" : `\n${failures} FAILURES`);

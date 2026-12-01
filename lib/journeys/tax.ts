@@ -277,6 +277,7 @@ export type DeliveryFeeRule = {
   fee_taxable: boolean;
   absorbed: boolean;
   active: boolean;
+  fee_applies_to_exempt_orders: boolean;
   schedules: DeliveryFeeSchedule[];
 };
 

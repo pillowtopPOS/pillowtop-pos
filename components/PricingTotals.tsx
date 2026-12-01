@@ -231,7 +231,12 @@ export default function PricingTotals({
               >
                 {chip.text}
               </span>
-              {(isStale || status === "NEEDS_RECALC") && onRecalculate && (
+              {(isStale || status === "NEEDS_RECALC") &&
+                onRecalculate &&
+                // A sold-or-later order with no snapshot predates tax
+                // tracking; recalculating would write tax onto an
+                // already-sold order, so only the chip shows.
+                !(soldState && !hasSnapshot) && (
                 <button
                   type="button"
                   onClick={onRecalculate}

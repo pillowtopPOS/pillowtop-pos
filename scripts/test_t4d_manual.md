@@ -37,12 +37,16 @@ Expected after each save: the page reloads its lists once (no timers), a
 ## D. Manual rates
 - [ ] Add: State C, rate 2.9 -> red error "State must be two letters".
 - [ ] Add: State CO, rate 21 -> red error "Rate must be between 0% and 20%".
-- [ ] Add: State CO, rate 0.001 -> red error about whole basis points.
+- [ ] Add: State CO, rate 8.87555 -> red error about at most four
+      decimals (8.87555 would need fractions of a hundredth of a bp).
 - [ ] Add: State CO, rate 2.9, From 2026-01-01, To 2025-12-31 -> red
       error "End date cannot be before start date".
 - [ ] Add: State CO, jurisdiction CITY, rate 4.5, From today, To blank ->
       row appears as 4.500%.
-- [ ] Edit that row -> form fills, change rate to 8.4 -> row shows 8.400%.
+- [ ] Add: State CO, rate 8.875, From today -> row shows 8.875%
+      (fractional basis points store and display; 8.875% = 887.5bp).
+- [ ] Edit that row -> form fills with 8.875, change rate to 8.4 -> row
+      shows 8.400%.
 - [ ] "End date" on a row -> To cell shows "Ends YYYY-MM-DD" (today or
       later). A row with a past end date shows "Ended".
 - [ ] Note under heading: "Manual rates apply to every address in the
@@ -54,9 +58,8 @@ Expected after each save: the page reloads its lists once (no timers), a
       2026-06-30 and 31¢ from 2026-07-01.
 - [ ] Check "Fee applies to exempt orders" before applying -> the rule
       shows "Applies to exempt orders: Yes" after apply. Apply it again
-      unchecked -> "No". A rule loaded fresh from the server shows
-      "not readable (list RPC does not return it yet)" until a migration
-      exposes the flag.
+      unchecked -> "No". Reload the page -> the flag still reads from
+      the server (list_delivery_fee_rules returns it).
 - [ ] Toggle Active -> "Saved" appears beside the rule; reload -> still on.
 - [ ] Toggle Absorbed -> "Saved"; reload -> still on.
 - [ ] Schedules listed read-only; no schedule editor.
@@ -104,10 +107,19 @@ Expected after each save: the page reloads its lists once (no timers), a
       unsold orders).
 - [ ] Edit again so price changes again -> one more call, not a loop.
       If a recalc fails, the stale/"Not calculated" chip and the
-      Recalculate button remain as the manual fallback.
+      Recalculate button remain as the manual fallback and do not retry
+      on re-render.
+- [ ] Edit the price back to an earlier value (2000 -> 2100 -> 2000) ->
+      each change fires its own silent recalculate; the Recalculate
+      button does not come back for a value that already calculated
+      successfully.
 - [ ] A sold-state order with no snapshot still shows "Sold before tax
-      tracking, no tax on file"; no silent recalculate. A sold order
-      with a stale snapshot keeps the manual Recalculate button only.
+      tracking, no tax on file" with no Recalculate button and no
+      silent recalculate. A sold order with a stale snapshot keeps the
+      manual Recalculate button only.
+- [ ] Fractional rate check: with a CO manual rate of 8.875% and an
+      order priced $123.45 in CO, Tax shows $10.96 (12345 cents at
+      887.5bp rounds half-up to 1096 cents).
 - [ ] Record Payment sheet on an unsold no-snapshot order -> the
       remaining balance includes the new tax (due cents refetched after
       the silent recalculate); a failed recalculate still lets payment

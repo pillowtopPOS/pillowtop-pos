@@ -68,23 +68,32 @@ export function formatCents(cents: number): string {
   return `${sign}$${(Math.abs(cents) / 100).toFixed(2)}`;
 }
 
-// Manual rate entry helpers (T4d). Rates display as a percent to 3
-// decimals but store as integer basis points, so only values landing
-// on a whole basis point are valid (0.010% = 1bp is fine; 0.001% is
-// 0.1bp and cannot be stored).
+// Manual rate entry helpers. Rates display as a percent but store as
+// basis points, which are now plain numeric (migration 195), so a
+// percent can carry up to four decimals: 8.875% = 887.5bp and 0.0001%
+// = 0.01bp are storable. Conversion uses integer ten-thousandths, not
+// floating multiplication, so 8.875 is exactly 887.5 (8.875 * 100 in
+// floats is 887.5000000000001).
 export function percentStringToBp(s: string): number | null {
-  const t = s.trim();
-  if (t === "") return null;
-  const n = Number(t);
-  if (!Number.isFinite(n) || n < 0) return null;
-  const bp = n * 100;
-  const r = Math.round(bp);
-  if (Math.abs(bp - r) > 1e-9) return null;
-  return r;
+  const m = /^(\d+)(?:\.(\d{1,4}))?$/.exec(s.trim());
+  if (!m) return null;
+  // percent in ten-thousandths; bp = percent * 100, so bp = tt / 100
+  // and carries at most two decimals.
+  const tt = Number(m[1]) * 10000 + Number((m[2] ?? "").padEnd(4, "0"));
+  if (tt > 10000000) return null; // over 1000% = over 100000bp
+  return tt / 100;
 }
 
+// Display: percent with at least three decimals; a nonzero fourth
+// decimal shows (290bp = "2.900", 887.5bp = "8.875", 881.25bp =
+// "8.8125"). Integer ten-thousandths again, no float math.
 export function bpToPercentString(bp: number): string {
-  return (bp / 100).toFixed(3);
+  const tt = Math.round(Number(bp) * 100);
+  if (!Number.isFinite(tt)) return "0.000";
+  const int = Math.trunc(tt / 10000);
+  const frac = String(tt - int * 10000).padStart(4, "0");
+  const dec = frac.endsWith("0") ? frac.slice(0, 3) : frac;
+  return `${int}.${dec}`;
 }
 
 // Manual rate form validation. Returns the error text, or null when
@@ -99,7 +108,7 @@ export function validateManualRate(input: {
     return "State must be two letters";
   }
   if (input.rateBp === null) {
-    return "Rate must be a whole basis point (at most two decimal places of a percent)";
+    return "Rate must be a percent with at most four decimals (for example 8.875)";
   }
   if (input.rateBp < 0 || input.rateBp > 2000) {
     return "Rate must be between 0% and 20%";
@@ -134,6 +143,15 @@ export function hasAutoCalcAttempted(key: string): boolean {
 
 export function markAutoCalcAttempted(key: string): void {
   autoCalcAttempts.add(key);
+}
+
+// A successful recalc whose refetched view is fresh retires the
+// attempt: editing the price back to this value recalculates silently
+// again instead of showing the Recalculate button (a fresh snapshot
+// is never stale, so clearing cannot loop). Only a failure keeps the
+// key, so re-renders do not retry a failed call.
+export function clearAutoCalcAttempted(key: string): void {
+  autoCalcAttempts.delete(key);
 }
 
 export function shouldAutoCalculateTax(input: {
