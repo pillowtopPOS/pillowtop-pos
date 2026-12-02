@@ -788,7 +788,9 @@ export default function ExchangeMilestoneCard({
               Void receipt
             </button>
           )}
-          {((!isReturn && action.can_record_refund) ||
+          {((!isReturn &&
+              action.can_record_refund &&
+              callerCan.recordRefund) ||
             (isReturn &&
               callerCan.recordRefund &&
               action.status === "COMMITTED" &&
