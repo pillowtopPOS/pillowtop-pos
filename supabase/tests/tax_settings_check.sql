@@ -85,6 +85,7 @@ declare
   v_amount integer;
   v_cnt integer;
   v_cipher text;
+  v_err text;
 begin
   select id into v_company from public.companies where name = '__tax_test__';
   select id into v_other from public.companies where name = '__tax_other__';
@@ -147,6 +148,19 @@ begin
   end if;
 
   -- ---- b. settings write + read as owner ----
+  -- 198: turning tax on needs a company_tax_attestations row first.
+  begin
+    perform public.upsert_company_tax_settings('[]'::jsonb, 'MANUAL', 'CO');
+    raise exception 'b: NONE -> MANUAL without attestation must raise';
+  exception
+    when others then
+      v_err := sqlerrm;
+  end;
+  if v_err not like '%Confirm the tax responsibility statement%' then
+    raise exception 'b: wrong error: %', v_err;
+  end if;
+  perform public.accept_tax_attestation('2026-12-v1', 'test statement');
+
   perform public.upsert_company_tax_settings(
     '[{"label":"CO license","value":"12345"}]'::jsonb, 'MANUAL', 'CO'
   );
@@ -201,7 +215,7 @@ begin
   perform public.apply_delivery_fee_preset('CO_RDF', true);
   if (select count(*) from public.delivery_fee_rules r
       where r.company_id = v_company and r.preset_key = 'CO_RDF'
-        and r.active and r.basis = 'PER_STOP'
+        and r.active and r.basis = 'PER_ORDER'
         and r.legal_label = 'Retail Delivery Fee') <> 1 then
     raise exception 'd: CO_RDF rule row wrong';
   end if;

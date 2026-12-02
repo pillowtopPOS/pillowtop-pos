@@ -290,8 +290,61 @@ export async function saveDeliveryFeeRule(rule: DeliveryFeeRule): Promise<void> 
     p_fee_taxable: rule.fee_taxable,
     p_absorbed: rule.absorbed,
     p_active: rule.active,
+    p_fee_applies_to_exempt_orders: rule.fee_applies_to_exempt_orders,
   });
   if (error) throw new Error(error.message);
+}
+
+// ============================================================
+// Tax responsibility attestation (198). Turning tax on from NONE
+// needs one stored acceptance; the server enforces it in
+// upsert_company_tax_settings. The client mirrors the same gate so
+// the statement dialog only appears when it is actually needed.
+// ============================================================
+
+export const TAX_ATTESTATION_VERSION = "2026-12-v1";
+export const TAX_ATTESTATION_TEXT =
+  "I understand PillowTop calculates tax from the rates and rules I configure. " +
+  "I am responsible for confirming my tax settings with my own tax advisor. " +
+  "PillowTop records tax and refunds but does not file or remit tax.";
+
+export type TaxAttestation = {
+  accepted_by_employee_id: string;
+  accepted_by_name: string | null;
+  accepted_at: string;
+  statement_version: string;
+};
+
+// Whether picking `next` must show the statement first. Mirrors the
+// server gate: only a flip off NONE needs a stored row, switching to
+// NONE is free, and a company already on a provider is grandfathered.
+export function taxAttestationRequired(opts: {
+  currentProvider: TaxProvider;
+  nextProvider: TaxProvider;
+  hasAttestation: boolean;
+}): boolean {
+  return (
+    opts.nextProvider !== "NONE" &&
+    opts.currentProvider === "NONE" &&
+    !opts.hasAttestation
+  );
+}
+
+export async function fetchTaxAttestation(): Promise<TaxAttestation | null> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("get_tax_attestation");
+  if (error) return null;
+  return (data ?? null) as TaxAttestation | null;
+}
+
+export async function acceptTaxAttestation(): Promise<TaxAttestation> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("accept_tax_attestation", {
+    p_statement_version: TAX_ATTESTATION_VERSION,
+    p_statement_text: TAX_ATTESTATION_TEXT,
+  });
+  if (error) throw new Error(error.message);
+  return data as TaxAttestation;
 }
 
 // The 3-arg overload (193:1971) also sets fee_applies_to_exempt_orders

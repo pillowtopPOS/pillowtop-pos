@@ -5,7 +5,11 @@ localhost:3000, TEST database with 190-194 applied.
 
 Prerequisites per company:
 - Provider set via Settings or SQL: MANUAL (company_tax_settings
-  default_provider), or NONE for the NONE checks.
+  default_provider), or NONE for the NONE checks. Turning a company on
+  via Settings now requires accepting the tax responsibility statement
+  once (198); seeding via SQL bypasses the UI but not the server gate,
+  so insert a company_tax_attestations row or call
+  accept_tax_attestation first.
 
 ## A. Provider NONE (default today)
 

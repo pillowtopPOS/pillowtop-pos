@@ -283,9 +283,9 @@ begin
   end if;
 
   -- ============ f. exempt flag returned by list_delivery_fee_rules =====
-  -- The flag has no param on upsert_delivery_fee_rule (9 params); it is
-  -- set through the 3-arg apply_delivery_fee_preset, so that is what
-  -- this exercises.
+  -- upsert_delivery_fee_rule gained a flag param in 198; this still
+  -- exercises the 3-arg apply_delivery_fee_preset path, which also
+  -- writes it.
   perform public.apply_delivery_fee_preset('CO_RDF', false, true);
   select * into v_fee_rule from public.list_delivery_fee_rules() l
     where l.preset_key = 'CO_RDF';

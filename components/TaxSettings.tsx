@@ -13,6 +13,7 @@ import Link from "next/link";
 import ConfirmModal from "@/components/ConfirmModal";
 import { hasPermission } from "@/lib/inventory/queries";
 import {
+  acceptTaxAttestation,
   applyDeliveryFeePreset,
   applyExemptReasonsPreset,
   applyTaxPreset,
@@ -22,18 +23,23 @@ import {
   fetchExemptionCertificates,
   fetchExemptReasons,
   fetchManualRates,
+  fetchTaxAttestation,
   REFUNDS_TAX_READY,
   saveCompanyTaxSettings,
   saveDeliveryFeeRule,
   saveExemptReason,
   saveExemptionCertificate,
   saveManualRate,
+  TAX_ATTESTATION_TEXT,
+  TAX_ATTESTATION_VERSION,
+  taxAttestationRequired,
   type ChargeTypeRule,
   type CompanyTaxSettings,
   type DeliveryFeeRule,
   type ExemptReason,
   type ExemptionCertificate,
   type ManualTaxRate,
+  type TaxAttestation,
   type TaxProvider,
 } from "@/lib/journeys/tax";
 import {
@@ -81,18 +87,20 @@ export default function TaxSettings() {
   const [fees, setFees] = useState<DeliveryFeeRule[]>([]);
   const [reasons, setReasons] = useState<ExemptReason[]>([]);
   const [certs, setCerts] = useState<ExemptionCertificate[]>([]);
+  const [attestation, setAttestation] = useState<TaxAttestation | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [s, r, m, f, rs, c] = await Promise.all([
+      const [s, r, m, f, rs, c, a] = await Promise.all([
         fetchCompanyTaxSettings(),
         fetchChargeTypeRules(),
         fetchManualRates(),
         fetchDeliveryFeeRules(),
         fetchExemptReasons(),
         fetchExemptionCertificates(),
+        fetchTaxAttestation(),
       ]);
       setSettings(s);
       setRules(r);
@@ -100,6 +108,7 @@ export default function TaxSettings() {
       setFees(f);
       setReasons(rs);
       setCerts(c);
+      setAttestation(a);
       setLoadError(null);
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : "Failed to load tax settings");
@@ -164,6 +173,7 @@ export default function TaxSettings() {
 
         <ProviderSection
           settings={settings}
+          attestation={attestation}
           onSaved={async () => {
             await load();
             flashSaved("provider");
@@ -208,13 +218,17 @@ export default function TaxSettings() {
 
 function ProviderSection({
   settings,
+  attestation,
   onSaved,
 }: {
   settings: CompanyTaxSettings | null;
+  attestation: TaxAttestation | null;
   onSaved: () => Promise<void>;
 }) {
   const [originState, setOriginState] = useState<string | null>(null);
   const [confirmOn, setConfirmOn] = useState(false);
+  const [attestOpen, setAttestOpen] = useState(false);
+  const [attestChecked, setAttestChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState(false);
@@ -250,7 +264,22 @@ function ProviderSection({
             name="tax-provider"
             checked={provider === "MANUAL"}
             disabled={busy}
-            onChange={() => setConfirmOn(true)}
+            onChange={() => {
+              // 198: the first flip off NONE needs the responsibility
+              // statement accepted; after that the plain confirm shows.
+              if (
+                taxAttestationRequired({
+                  currentProvider: provider,
+                  nextProvider: "MANUAL",
+                  hasAttestation: attestation != null,
+                })
+              ) {
+                setAttestChecked(false);
+                setAttestOpen(true);
+              } else {
+                setConfirmOn(true);
+              }
+            }}
           />
           Manual rates
         </label>
@@ -296,6 +325,13 @@ function ProviderSection({
         )}
       </div>
       <ErrorNote text={error} />
+      {attestation && (
+        <p className="mt-3 text-xs text-slate-500">
+          Tax responsibility statement confirmed by{" "}
+          {attestation.accepted_by_name ?? "an employee"} on{" "}
+          {new Date(attestation.accepted_at).toLocaleDateString()}.
+        </p>
+      )}
       {confirmOn && (
         <ConfirmModal
           title="Turn on tax?"
@@ -309,6 +345,65 @@ function ProviderSection({
           }}
           onCancel={() => setConfirmOn(false)}
         />
+      )}
+      {attestOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Turn on tax
+            </h3>
+            <p className="mt-2 text-sm text-slate-600">
+              Turning on tax changes what customers owe on new and edited
+              orders. Orders already sold are not changed.
+            </p>
+            <p className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              {TAX_ATTESTATION_TEXT}
+            </p>
+            <label className="mt-3 flex items-start gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={attestChecked}
+                onChange={(e) => setAttestChecked(e.target.checked)}
+              />
+              I confirm this statement (version {TAX_ATTESTATION_VERSION})
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setAttestOpen(false)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || !attestChecked}
+                onClick={() => {
+                  void (async () => {
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      await acceptTaxAttestation();
+                      setAttestOpen(false);
+                      await saveProvider("MANUAL", shownOrigin);
+                    } catch (e) {
+                      setError(
+                        e instanceof Error ? e.message : "Confirm failed"
+                      );
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }}
+                className="rounded-md bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Turn on tax
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </Section>
   );
@@ -680,11 +775,24 @@ function FeesSection({
               />
               Absorbed by store
             </label>
-            <span className="text-slate-500">
-              Applies to exempt orders:{" "}
-              {f.fee_applies_to_exempt_orders ? "Yes" : "No"}
-            </span>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={f.fee_applies_to_exempt_orders}
+                disabled={busy}
+                onChange={(e) =>
+                  void toggle(f, {
+                    fee_applies_to_exempt_orders: e.target.checked,
+                  })
+                }
+              />
+              Charge this fee on tax-exempt orders
+            </label>
           </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Most states do not charge the fee when the buyer is tax
+            exempt. Check your state&apos;s rules.
+          </p>
           <div className="mt-2 text-xs text-slate-500">
             {f.schedules.length === 0 ? (
               <p>No scheduled amounts.</p>

@@ -15,9 +15,18 @@ Expected after each save: the page reloads its lists once (no timers), a
 - [ ] Neutral note under the radio: "Refunds on taxed orders include
       the tax share. The app records refunds; it never remits tax."
       (REFUNDS_TAX_READY is true since T3b-3e.)
-- [ ] Select "Manual rates" -> confirm dialog: "Turning on tax changes
-      what customers owe on new and edited orders. Orders already sold
-      are not changed." Confirm -> status strip flips to "Tax is ON".
+- [ ] Select "Manual rates" (first turn-on, no attestation yet) ->
+      statement dialog shows the responsibility statement ("I
+      understand PillowTop calculates tax from the rates and rules I
+      configure. I am responsible for confirming my tax settings with
+      my own tax advisor. PillowTop records tax and refunds but does
+      not file or remit tax."), a checkbox, and a "Turn on tax" button
+      disabled until checked. Check, confirm -> strip reads "Tax is ON"
+      and a "Confirmed by NAME on DATE" line appears.
+- [ ] Select "Manual rates" again after going Off -> plain confirm
+      dialog: "Turning on tax changes what customers owe on new and
+      edited orders. Orders already sold are not changed." (No second
+      statement - one attestation is kept.)
 - [ ] Origin state: type "co", Save -> stored uppercase; reload page,
       still shows CO.
 - [ ] Select "Off" -> saves immediately (no confirm), strip reads

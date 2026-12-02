@@ -482,6 +482,12 @@ begin
     json_build_object('sub', v_owner::text)::text, true);
   v_rule_id := public.apply_delivery_fee_preset('CO_RDF', true, true);
   perform public.apply_delivery_fee_preset('MN_RDF', true, false);
+  -- 198: the CO preset now writes PER_ORDER. Section 9 asserts
+  -- per-stop fees, so pin this company's rule back to PER_STOP. The
+  -- upsert keeps the preset's schedule rows and the exempt flag.
+  perform public.upsert_delivery_fee_rule(
+    v_rule_id, 'CO_RDF', 'CO', 'Retail Delivery Fee', 'PER_STOP',
+    0, false, false, true, true);
 
   -- The service_role-only apply is called directly here; the privilege
   -- row above proves authenticated cannot.
@@ -527,7 +533,7 @@ begin
   -- absorbed rule: charged 0, flagged, still tracked.
   perform public.upsert_delivery_fee_rule(
     v_rule_id, 'CO_RDF', 'CO', 'Retail Delivery Fee', 'PER_STOP',
-    0, false, true, true);
+    0, false, true, true, null);
   perform public.apply_order_tax(v_j1, v_provider, date '2026-12-01');
   if exists (
     select 1 from public.order_delivery_fees f
@@ -538,7 +544,7 @@ begin
   end if;
   perform public.upsert_delivery_fee_rule(
     v_rule_id, 'CO_RDF', 'CO', 'Retail Delivery Fee', 'PER_STOP',
-    0, false, false, true);
+    0, false, false, true, null);
   perform public.apply_order_tax(v_j1, v_provider, date '2026-12-01');
 
   -- pickup order: no fee.
@@ -774,6 +780,66 @@ begin
     where f.journey_id = v_j5 and f.voided_at is null
   ) then
     raise exception 'E7: exempt order must void the fee when flag false';
+  end if;
+
+  -- 9i (198): the CO preset itself writes PER_ORDER, so one fee per
+  -- order even with two active stops. Revive the cancelled stop so j1
+  -- has two again.
+  perform public.apply_delivery_fee_preset('CO_RDF', true, false);
+  if not exists (
+    select 1 from public.delivery_fee_rules r
+    where r.id = v_rule_id and r.basis = 'PER_ORDER'
+  ) then
+    raise exception '9i: CO preset must write basis PER_ORDER';
+  end if;
+  update public.delivery_stops set status = 'BOOKED' where id = v_stop3;
+  perform public.apply_order_tax(v_j1, v_provider, date '2026-12-01');
+  if (select count(*) from public.order_delivery_fees f
+      where f.journey_id = v_j1 and f.voided_at is null
+        and f.charged_cents > 0) <> 1
+     or (select sum(f.charged_cents) from public.order_delivery_fees f
+         where f.journey_id = v_j1 and f.voided_at is null) <> 31 then
+    raise exception '9i: PER_ORDER must charge one 31-cent fee on a two-stop order';
+  end if;
+  -- the stale per-stop rows are voided, not live alongside
+  if exists (
+    select 1 from public.order_delivery_fees f
+    where f.journey_id = v_j1 and f.rule_id = v_rule_id
+      and f.voided_at is null
+      and f.delivery_stop_id is not null
+  ) then
+    raise exception '9i: per-stop rows must be voided on basis change';
+  end if;
+
+  -- 9j (198): back to PER_STOP - the order-level row voids as
+  -- BASIS_CHANGED and each active stop gets exactly one live row at
+  -- the as_of amount (31 on 2026-12-01).
+  perform public.upsert_delivery_fee_rule(
+    v_rule_id, 'CO_RDF', 'CO', 'Retail Delivery Fee', 'PER_STOP',
+    0, false, false, true, null);
+  perform public.apply_order_tax(v_j1, v_provider, date '2026-12-01');
+  if not exists (
+    select 1 from public.order_delivery_fees f
+    where f.journey_id = v_j1 and f.rule_id = v_rule_id
+      and f.delivery_stop_id is null
+      and f.voided_at is not null
+      and f.voided_reason = 'BASIS_CHANGED'
+  ) then
+    raise exception '9j: order-level row must be voided BASIS_CHANGED';
+  end if;
+  if (select count(*) from public.order_delivery_fees f
+      where f.journey_id = v_j1 and f.rule_id = v_rule_id
+        and f.voided_at is null) <>
+     (select count(*) from public.delivery_stops s
+      where s.journey_id = v_j1
+        and s.status in ('BOOKED', 'COMPLETED'))
+     or exists (
+       select 1 from public.order_delivery_fees f
+       where f.journey_id = v_j1 and f.rule_id = v_rule_id
+         and f.voided_at is null
+         and (f.delivery_stop_id is null or f.amount_cents <> 31)
+     ) then
+    raise exception '9j: every active stop must hold exactly one 31-cent row';
   end if;
 
   -- ---- 13. security ----

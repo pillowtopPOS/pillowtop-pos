@@ -201,7 +201,7 @@ begin
   values (v_jg2, v_p_goods, 'Goods item', 1, 300.00);
 
   -- Snapshots on jB, jC, jD (CO delivery needs the BOOKED stop for the
-  -- 31-cent PER_STOP fee) and jF, jG2.
+  -- 31-cent PER_ORDER fee) and jF, jG2.
   perform public.apply_order_tax(v_jb, v_provider, date '2026-12-01');
   perform public.apply_order_tax(v_jc, v_provider, date '2026-12-01');
   insert into public.delivery_stops (company_id, store_id, journey_id, delivery_date, status)
