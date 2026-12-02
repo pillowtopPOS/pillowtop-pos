@@ -45,6 +45,14 @@ export type JourneyRefundCaps = {
   returns: RefundCapsReturn[];
 };
 
+// A swallowed read failure still logs (code + message only, no
+// payloads): a null caps result must be diagnosable from the console
+// instead of silently dropping the client onto pre-tax math.
+function warnRpcError(fn: string, error: unknown) {
+  const e = error as { code?: string; message?: string } | null;
+  console.warn(`[refundCaps] ${fn} failed:`, e?.code ?? "", e?.message ?? "");
+}
+
 export async function fetchJourneyRefundCaps(
   journeyId: string
 ): Promise<JourneyRefundCaps | null> {
@@ -53,9 +61,14 @@ export async function fetchJourneyRefundCaps(
     const { data, error } = await supabase.rpc("journey_refund_caps", {
       p_journey_id: journeyId,
     });
-    if (error || !data) return null;
+    if (error) {
+      warnRpcError("journey_refund_caps", error);
+      return null;
+    }
+    if (!data) return null;
     return data as JourneyRefundCaps;
-  } catch {
+  } catch (e) {
+    warnRpcError("journey_refund_caps", e);
     return null;
   }
 }
@@ -68,11 +81,28 @@ export async function fetchReturnRefundBreakdown(
     const { data, error } = await supabase.rpc("return_refund_breakdown", {
       p_action_id: actionId,
     });
-    if (error || !data) return null;
+    if (error) {
+      warnRpcError("return_refund_breakdown", error);
+      return null;
+    }
+    if (!data) return null;
     return data as ReturnRefundBreakdown;
-  } catch {
+  } catch (e) {
+    warnRpcError("return_refund_breakdown", e);
     return null;
   }
+}
+
+// Where the workspace's money numbers come from. A taxed order (a
+// snapshot exists) must never fall back to the pre-tax client math:
+// it shows "Balance unavailable" until the caps read lands. Untaxed
+// orders keep the local derivation - it is exact for them.
+export function refundMoneySource(opts: {
+  caps: JourneyRefundCaps | null;
+  hasSnapshot: boolean;
+}): "server" | "fallback" | "unavailable" {
+  if (opts.caps) return "server";
+  return opts.hasSnapshot ? "unavailable" : "fallback";
 }
 
 // The caps entry for one return action. A missing entry means the caps

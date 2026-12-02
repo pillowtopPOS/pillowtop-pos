@@ -202,6 +202,7 @@ export default function JourneyActivity({
   pendingReturnBreakdown = null,
   allowedCreditCents = 0,
   refundServerCapCents = null,
+  refundCapsUnavailable = false,
 }: {
   journey: JourneyWithDetails;
   stores?: { id: string; name: string }[];
@@ -236,6 +237,10 @@ export default function JourneyActivity({
   // Net paid minus all held action money: the server's editable ceiling
   // for an unlinked refund (adjust callers included).
   refundServerCapCents?: number | null;
+  // T3b-3c: the caps read failed or is still in flight on a snapshotted
+  // order. Refund entry points hide entirely - the client cannot quote
+  // a correct amount and the rail already reads "Balance unavailable".
+  refundCapsUnavailable?: boolean;
 }) {
   const [interactions, setInteractions] = useState<JourneyInteraction[]>([]);
   const [extraLines, setExtraLines] = useState<
@@ -702,7 +707,9 @@ export default function JourneyActivity({
                   {activityEventAuthor(e.triggered_by, employees)} ·{" "}
                   {new Date(e.created_at).toLocaleString()}
                 </p>
-                {canRecordRefund && refundableCents > 0 && (
+                {canRecordRefund &&
+                  refundableCents > 0 &&
+                  !refundCapsUnavailable && (
                   <button
                     onClick={() => setRefundTarget(e)}
                     disabled={

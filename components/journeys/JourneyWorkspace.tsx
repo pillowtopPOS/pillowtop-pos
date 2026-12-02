@@ -41,6 +41,7 @@ import {
   fetchJourneyRefundCaps,
   findReturnCapsEntry,
   linkedCapsModal,
+  refundMoneySource,
   unlinkedCapsModal,
   type JourneyRefundCaps,
 } from "@/lib/journeys/refundCaps";
@@ -1062,6 +1063,13 @@ export default function JourneyWorkspace({
   // value falls back to the pre-197 client derivation, unchanged.
   const caps =
     refundCaps?.journeyId === journey.id ? refundCaps.caps : null;
+  const hasTaxSnapshot = taxView?.snapshot != null;
+  // T3b-3c: a snapshotted order never falls back to pre-tax math - a
+  // missing caps read shows "Balance unavailable" instead. The local
+  // derivation stays only for orders with no snapshot, where it is
+  // still exact (amount due equals price, owed has no tax share).
+  const moneySource = refundMoneySource({ caps, hasSnapshot: hasTaxSnapshot });
+  const capsUnavailable = moneySource === "unavailable";
   const returnedCents = returnedCreditCents(returnActions);
   const dueCents =
     journey.price !== null && journey.price !== undefined
@@ -1070,9 +1078,9 @@ export default function JourneyWorkspace({
   const effectiveTotal =
     caps != null
       ? caps.effective_cents / 100
-      : dueCents !== null
-        ? Math.max(0, dueCents - returnedCents) / 100
-        : null;
+      : capsUnavailable || dueCents === null
+        ? null
+        : Math.max(0, dueCents - returnedCents) / 100;
   // One expandable row per jurisdiction, summed across charge types.
   const jurisdictionRows = useMemo(
     () =>
@@ -1091,9 +1099,9 @@ export default function JourneyWorkspace({
   const creditCents =
     caps != null
       ? caps.credit_cents
-      : effectiveTotal !== null
-        ? Math.max(0, Math.round(paid * 100) - Math.round(effectiveTotal * 100))
-        : 0;
+      : capsUnavailable || effectiveTotal === null
+        ? 0
+        : Math.max(0, Math.round(paid * 100) - Math.round(effectiveTotal * 100));
   // The pending return's caps entry carries its merchandise + tax
   // share; the linked refund amount is its total_cents, never the
   // merch-only refund_owed_cents.
@@ -2673,12 +2681,13 @@ export default function JourneyWorkspace({
               onChanged={handlePanelRefresh}
               refreshKey={activityRefreshKey}
               onDirtyChange={setActivityState}
-              pendingReturnRefund={pendingReturn}
+              pendingReturnRefund={capsUnavailable ? null : pendingReturn}
               pendingReturnProductName={pendingReturnProductName}
-              pendingReturnLinkReady={pendingLinkReady}
+              pendingReturnLinkReady={!capsUnavailable && pendingLinkReady}
               pendingReturnBreakdown={pendingCapsEntry}
               allowedCreditCents={allowedCredit}
               refundServerCapCents={refundServerCapCents}
+              refundCapsUnavailable={capsUnavailable}
             />
 
             {events.some((e) => e.outcome === "UNKNOWN") && canReconcile && (
@@ -3230,6 +3239,8 @@ export default function JourneyWorkspace({
                         ? "Cancelled"
                         : paymentUnknown
                         ? "Payment outcome unknown"
+                        : capsUnavailable
+                        ? "Balance unavailable"
                         : effectiveTotal === null
                         ? "No price set"
                         : paidInFull
@@ -3252,7 +3263,7 @@ export default function JourneyWorkspace({
                               : Math.round(balance * 100)
                           }
                           providerEnabled={taxProvider !== "NONE"}
-                          hasSnapshot={taxView?.snapshot != null}
+                          hasSnapshot={hasTaxSnapshot}
                           soldState={SOLD_OR_LATER_STATES.has(
                             journey.current_state
                           )}

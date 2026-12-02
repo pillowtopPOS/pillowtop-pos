@@ -66,3 +66,26 @@ x 8.875% = $10.96. Total tax $20.10.
       return card's refund dialog shows the full merch + tax amount
       again (the cap restores); reopening a completed return lands the
       item back in RETURN_IN_PROGRESS.
+
+## G. Sales login sees the same rail (3c)
+Run the section-A order, then open the same order logged in as the
+non-adjust sales employee.
+
+- [ ] RELOAD the sales tab first (Cmd-Shift-R) - a workspace open from
+      before this deploy still runs the old bundle and will show the
+      old pre-tax math (this was the Batch AQ $32.45 report).
+- [ ] Financial rail on the sales login shows exactly what the owner
+      sees: "Paid in full" (or "Deposit paid $X of $Y" with the same Y),
+      Balance due $0.00 - never a merch-only total.
+- [ ] The sales Record refund button exists (they hold
+      payments.record_refund) but amounts are locked: linked refunds
+      lock to merch + tax; the free-credit refund is locked to
+      allowed_cents. They cannot type a custom amount.
+- [ ] Open the browser console on the sales login: a failed
+      journey_refund_caps read now logs
+      "[refundCaps] journey_refund_caps failed: <code> <message>".
+      If it appears, report the code - do not trust the fallback.
+- [ ] While the caps read is missing on a snapshotted order (throttle
+      or block the rpc call to test): the rail reads "Balance
+      unavailable", no Balance-due row, and all Record refund entry
+      points hide. An order with NO snapshot keeps the old behavior.

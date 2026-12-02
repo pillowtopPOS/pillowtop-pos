@@ -8,6 +8,7 @@
 import {
   findReturnCapsEntry,
   linkedCapsModal,
+  refundMoneySource,
   unlinkedCapsModal,
   type JourneyRefundCaps,
   type RefundCapsReturn,
@@ -194,6 +195,51 @@ check(
   check("two units: first found", e1?.action_id === "act-q1");
   check("two units: second found", e2?.total_cents === 5300);
   check("two units: no cross-talk", findReturnCapsEntry(c, "nope") === null);
+}
+
+// --- T3b-3c: rail source selection ------------------------------------------
+// A snapshotted order with no caps read is "unavailable" (the rail shows
+// "Balance unavailable" and refund entry points hide) - it must never
+// render the pre-tax fallback. Without a snapshot the fallback stays.
+
+check(
+  "source: caps loaded -> server",
+  refundMoneySource({ caps: caps(), hasSnapshot: true }) === "server"
+);
+check(
+  "source: caps loaded, untaxed -> server",
+  refundMoneySource({ caps: caps(), hasSnapshot: false }) === "server"
+);
+check(
+  "source: null caps + snapshot -> unavailable",
+  refundMoneySource({ caps: null, hasSnapshot: true }) === "unavailable"
+);
+check(
+  "source: null caps + no snapshot -> fallback",
+  refundMoneySource({ caps: null, hasSnapshot: false }) === "fallback"
+);
+
+// --- T3b-3c: the sales-role caller -------------------------------------------
+// Sales holds payments.record_refund but not payments.adjust_refund_amount:
+// canAdjust false locks the unlinked refund to the server's allowed_cents,
+// and allowed <= 0 reads as "Nothing due". The Record refund button itself
+// gates on canRecordRefund in the board/workspace, same as before.
+
+{
+  const c = caps({ credit_cents: 1000, allowed_cents: 1000 });
+  const v = unlinkedCapsModal({ caps: c, canAdjust: false })!;
+  check(
+    "sales (no adjust): locked to allowed",
+    v.lockedAmountCents === 1000 && v.serverCapCents === 10800
+  );
+  const zero = unlinkedCapsModal({
+    caps: caps({ allowed_cents: -50 }),
+    canAdjust: false,
+  })!;
+  check(
+    "sales (no adjust): negative allowed -> nothing due",
+    zero.nothingDue === true && zero.lockedAmountCents === 0
+  );
 }
 
 if (failures > 0) {

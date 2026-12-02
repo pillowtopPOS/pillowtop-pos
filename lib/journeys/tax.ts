@@ -139,23 +139,12 @@ export type OrderTaxEvent = {
 };
 
 // order_tax_events is revoked from authenticated in 192 and has no
-// read RPC yet; until a read grant lands this returns []. Wrapped so
-// the feed never breaks on it.
+// read RPC yet - the table read 403s on every workspace open, so this
+// returns [] without a network call until a read RPC exists.
 export async function fetchOrderTaxEvents(
-  journeyId: string
+  _journeyId: string
 ): Promise<OrderTaxEvent[]> {
-  try {
-    const supabase = createClient();
-    const { data, error } = await supabase
-      .from("order_tax_events")
-      .select("id, action, detail, actor_id, created_at")
-      .eq("journey_id", journeyId)
-      .order("created_at", { ascending: true });
-    if (error) return [];
-    return (data ?? []) as OrderTaxEvent[];
-  } catch {
-    return [];
-  }
+  return [];
 }
 
 // ============================================================
