@@ -12,9 +12,9 @@ Expected after each save: the page reloads its lists once (no timers), a
 ## B. Provider
 - [ ] Radio: "Manual rates", "Tax provider (coming soon)" (greyed out),
       "Off". Off is selected.
-- [ ] Amber note under the radio: "Returns and refunds do not return tax
-      yet. Do not turn this on for live orders." (Always visible while
-      REFUNDS_TAX_READY is false.)
+- [ ] Neutral note under the radio: "Refunds on taxed orders include
+      the tax share. The app records refunds; it never remits tax."
+      (REFUNDS_TAX_READY is true since T3b-3e.)
 - [ ] Select "Manual rates" -> confirm dialog: "Turning on tax changes
       what customers owe on new and edited orders. Orders already sold
       are not changed." Confirm -> status strip flips to "Tax is ON".

@@ -269,10 +269,10 @@ function ProviderSection({
           Off
         </label>
       </div>
-      {!REFUNDS_TAX_READY && (
-        <p className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-800">
-          Returns and refunds do not return tax yet. Do not turn this on for
-          live orders.
+      {REFUNDS_TAX_READY && (
+        <p className="mt-3 text-sm text-slate-500">
+          Refunds on taxed orders include the tax share. The app records
+          refunds; it never remits tax.
         </p>
       )}
       <div className="mt-3 flex items-center gap-2 text-sm">

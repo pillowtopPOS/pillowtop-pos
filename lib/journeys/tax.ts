@@ -12,9 +12,10 @@ import { localTodayISO } from "@/lib/dates";
 
 export type TaxProvider = "MANUAL" | "TTR" | "NONE";
 
-// T4d: until the refund slice teaches the server to return tax, the
-// settings page warns owners not to enable tax on live orders.
-export const REFUNDS_TAX_READY = false;
+// T3b-3e: refunds on taxed orders carry the tax share end to end
+// (196/197 server, 3b-3d client; Instinct batches AQ-AS). The flag
+// stays exported for TaxSettings' note.
+export const REFUNDS_TAX_READY = true;
 
 // Read once per session. A failed read fails OPEN as tax-capable:
 // the due math below equals price whenever no snapshot exists, so

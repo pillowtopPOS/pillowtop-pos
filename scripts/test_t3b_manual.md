@@ -109,3 +109,8 @@ paid $143.55):
 - [ ] The same footing holds after a partial refund and after a
       restocking-fee return: Returned equals the refund total the
       server recorded (merch + tax share), never merch alone.
+
+## I. Settings > Tax (3e)
+- [ ] Settings > Tax shows no "refunds not ready" warning - only the
+      neutral note "Refunds on taxed orders include the tax share. The
+      app records refunds; it never remits tax."
