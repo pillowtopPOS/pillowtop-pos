@@ -11,6 +11,7 @@ import {
   refundableCentsOnPayment,
 } from "@/lib/journeys/paid";
 import { refundLinkedLine } from "@/lib/journeys/returns";
+import type { RefundBreakdown } from "@/lib/journeys/refundCaps";
 import { PAYMENT_METHOD_OPTIONS } from "@/lib/journeys/state";
 
 const REFUND_TIMEOUT_MS = 30000;
@@ -48,6 +49,7 @@ export default function RecordRefundModal({
   lockedAmountCents,
   completesAction,
   serverCapCents,
+  linkedBreakdown = null,
   onClose,
   onRecorded,
 }: {
@@ -79,6 +81,11 @@ export default function RecordRefundModal({
   // Pass only for unlinked refunds; linked refunds settle held money and
   // are exempt.
   serverCapCents?: number | null;
+  // 196/197: the linked return's server breakdown (merchandise + tax
+  // share). Passed only when actionId is set; when tax_cents > 0 the
+  // dialog shows the Merchandise / Tax / Total split. Unlinked refunds
+  // are all merchandise and never get one.
+  linkedBreakdown?: RefundBreakdown | null;
   onClose: () => void;
   onRecorded: () => void | Promise<void>;
 }) {
@@ -95,7 +102,14 @@ export default function RecordRefundModal({
   const [reference, setReference] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [taxExpanded, setTaxExpanded] = useState(false);
   const inFlight = useRef(false);
+
+  // Allowed credit of zero (server caps) locks the amount to 0 for
+  // non-adjust callers: the dialog says so instead of asking for money.
+  const nothingDue = lockedAmountCents != null && lockedAmountCents <= 0;
+  const taxCents = linkedBreakdown?.tax_cents ?? 0;
+  const jurisdictionRows = linkedBreakdown?.by_jurisdiction ?? [];
 
   // Live mirror of the server's caps so the submit button refuses what
   // the RPC would reject: more than the payment has left, or past the
@@ -186,6 +200,49 @@ export default function RecordRefundModal({
             {refundLinkedLine(completesAction ?? "RETURN", returnProductName)}
           </p>
         )}
+        {linkedBreakdown && taxCents > 0 && (
+          <dl className="mb-3 space-y-1 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
+            <div className="flex justify-between">
+              <dt className="text-slate-600">Merchandise</dt>
+              <dd className="font-medium text-slate-900">
+                ${(linkedBreakdown.merch_cents / 100).toFixed(2)}
+              </dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-slate-600">
+                {jurisdictionRows.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setTaxExpanded((v) => !v)}
+                    className="underline decoration-dotted underline-offset-2 hover:text-slate-800"
+                  >
+                    Tax {taxExpanded ? "▾" : "▸"}
+                  </button>
+                ) : (
+                  "Tax"
+                )}
+              </dt>
+              <dd className="font-medium text-slate-900">
+                ${(taxCents / 100).toFixed(2)}
+              </dd>
+            </div>
+            {taxExpanded &&
+              jurisdictionRows.map((j) => (
+                <div key={j.jurisdiction} className="flex justify-between pl-3">
+                  <dt className="text-xs text-slate-500">{j.jurisdiction}</dt>
+                  <dd className="text-xs text-slate-700">
+                    ${(j.tax_cents / 100).toFixed(2)}
+                  </dd>
+                </div>
+              ))}
+            <div className="flex justify-between border-t border-slate-200 pt-1">
+              <dt className="font-medium text-slate-700">Total</dt>
+              <dd className="font-semibold text-slate-900">
+                ${(linkedBreakdown.total_cents / 100).toFixed(2)}
+              </dd>
+            </div>
+          </dl>
+        )}
         {payments.length > 1 && (
           <label className="mb-3 block text-sm font-medium text-slate-700">
             Refund from
@@ -219,6 +276,16 @@ export default function RecordRefundModal({
           {lockedAmountCents != null && (
             <span className="mt-1 block text-xs text-slate-500">
               The system sets this amount. A manager can change it.
+            </span>
+          )}
+          {taxCents > 0 && (
+            <span className="mt-1 block text-xs text-slate-500">
+              Includes ${(taxCents / 100).toFixed(2)} tax.
+            </span>
+          )}
+          {nothingDue && (
+            <span className="mt-1 block text-xs font-medium text-slate-700">
+              Nothing due.
             </span>
           )}
           {overPayment && (
@@ -276,7 +343,7 @@ export default function RecordRefundModal({
         <div className="mt-4 flex gap-2">
           <button
             onClick={submit}
-            disabled={saving || overPayment || overHeld}
+            disabled={saving || overPayment || overHeld || nothingDue}
             className="flex-1 rounded-md bg-brand-600 px-3 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
           >
             {saving ? "Recording…" : "Record refund"}

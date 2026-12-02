@@ -56,6 +56,7 @@ import { refundableCentsOnPayment } from "@/lib/journeys/paid";
 import { fetchJourneyCompletedActions } from "@/lib/journeys/exchange";
 import type { ExchangeActionRead } from "@/lib/journeys/exchange";
 import type { PendingReturnAction } from "@/lib/journeys/returns";
+import type { RefundCapsReturn } from "@/lib/journeys/refundCaps";
 import Modal from "@/components/Modal";
 import RecordRefundModal from "@/components/RecordRefundModal";
 import type {
@@ -198,6 +199,7 @@ export default function JourneyActivity({
   pendingReturnRefund,
   pendingReturnProductName,
   pendingReturnLinkReady = false,
+  pendingReturnBreakdown = null,
   allowedCreditCents = 0,
   refundServerCapCents = null,
 }: {
@@ -224,6 +226,10 @@ export default function JourneyActivity({
   pendingReturnRefund?: PendingReturnAction | null;
   pendingReturnProductName?: string;
   pendingReturnLinkReady?: boolean;
+  // 197: the pending return's caps entry (merchandise + tax share).
+  // Its total_cents is the required linked refund amount; the
+  // breakdown renders the Tax row in the dialog.
+  pendingReturnBreakdown?: RefundCapsReturn | null;
   // Credit due minus held return money: the server's exact amount for an
   // unlinked refund from a non-adjust caller.
   allowedCreditCents?: number;
@@ -1050,12 +1056,14 @@ export default function JourneyActivity({
           payments={[refundTarget]}
           events={events}
           // A received return links its refund to the action (the amount
-          // defaults to what the return owes). Before the original is
-          // received the refund is unlinked and can only take the free
-          // credit, capped by what this payment can still refund.
+          // defaults to what the return owes, merchandise + tax share
+          // from the 197 caps entry). Before the original is received
+          // the refund is unlinked and can only take the free credit,
+          // capped by what this payment can still refund.
           defaultAmountCents={
             pendingReturnLinkReady
-              ? pendingReturnRefund!.refund_owed_cents ??
+              ? pendingReturnBreakdown?.total_cents ??
+                pendingReturnRefund!.refund_owed_cents ??
                 refundableCentsOnPayment(refundTarget, events)
               : Math.min(
                   Math.max(0, allowedCreditCents),
@@ -1074,6 +1082,9 @@ export default function JourneyActivity({
           completesAction={pendingReturnLinkReady ? "RETURN" : null}
           serverCapCents={
             pendingReturnLinkReady ? null : refundServerCapCents
+          }
+          linkedBreakdown={
+            pendingReturnLinkReady ? pendingReturnBreakdown : undefined
           }
           onClose={() => setRefundTarget(null)}
           onRecorded={refresh}

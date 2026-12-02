@@ -44,6 +44,10 @@ import {
   actionRefundBlockReason,
   refundLinkedLine,
 } from "@/lib/journeys/returns";
+import {
+  fetchReturnRefundBreakdown,
+  type ReturnRefundBreakdown,
+} from "@/lib/journeys/refundCaps";
 import RecordRefundModal from "@/components/RecordRefundModal";
 import { createClient } from "@/lib/supabase/client";
 
@@ -176,6 +180,7 @@ export default function ExchangeMilestoneCard({
     events: JourneyEvent[];
     payments: JourneyEvent[];
     initialPaymentId: string | null;
+    breakdown: ReturnRefundBreakdown | null;
   } | null>(null);
 
   useEffect(() => {
@@ -334,17 +339,28 @@ export default function ExchangeMilestoneCard({
     if (which === "refund") {
       if (isReturn) {
         // Returns refund through record_payment_refund (161): fetch the
-        // journey's payments so the shared dialog can offer a picker.
+        // journey's payments so the shared dialog can offer a picker,
+        // plus the server breakdown (196) for the merchandise + tax
+        // share the refund must cover. A failed breakdown read falls
+        // back to the merch-only owed amount; the server still enforces.
         setRefundRead("loading");
         setRefundData(null);
-        fetchJourneyEvents(action.journey_id)
-          .then((evs) => {
+        Promise.all([
+          fetchJourneyEvents(action.journey_id),
+          fetchReturnRefundBreakdown(action.action_id),
+        ])
+          .then(([evs, breakdown]) => {
             const payments = refundablePaymentEvents(evs);
-            const pick = pickRefundPayment(payments, evs, owed);
+            const pick = pickRefundPayment(
+              payments,
+              evs,
+              breakdown?.total_cents ?? owed
+            );
             setRefundData({
               events: evs,
               payments,
               initialPaymentId: pick.payment?.id ?? null,
+              breakdown,
             });
             setRefundRead("ready");
           })
@@ -1065,13 +1081,20 @@ export default function ExchangeMilestoneCard({
               <RecordRefundModal
                 payments={refundData.payments}
                 events={refundData.events}
-                defaultAmountCents={owed}
+                // The linked amount is the server's total (merchandise
+                // + tax share), merch-only owed as the read fallback.
+                defaultAmountCents={
+                  refundData.breakdown?.total_cents ?? owed
+                }
                 initialPaymentId={refundData.initialPaymentId ?? undefined}
                 actionId={action.action_id}
                 returnProductName={productName}
                 lockedAmountCents={
-                  callerCan.adjustRefund ? null : owed
+                  callerCan.adjustRefund
+                    ? null
+                    : refundData.breakdown?.total_cents ?? owed
                 }
+                linkedBreakdown={refundData.breakdown}
                 completesAction={
                   refundIsFinal ? (isReturn ? "RETURN" : "EXCHANGE") : null
                 }

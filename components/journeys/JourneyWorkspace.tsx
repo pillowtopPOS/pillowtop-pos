@@ -38,6 +38,13 @@ import {
   type TaxProvider,
 } from "@/lib/journeys/tax";
 import {
+  fetchJourneyRefundCaps,
+  findReturnCapsEntry,
+  linkedCapsModal,
+  unlinkedCapsModal,
+  type JourneyRefundCaps,
+} from "@/lib/journeys/refundCaps";
+import {
   aggregateJurisdictions,
   autoCalcAttemptKey,
   clearAutoCalcAttempted,
@@ -856,6 +863,15 @@ export default function JourneyWorkspace({
   // The provider flag only gates whether tax rows and chips render.
   const [taxView, setTaxView] = useState<JourneyTaxView | null>(null);
   const [taxProvider, setTaxProvider] = useState<TaxProvider>("NONE");
+  // T3b-3b: server refund caps (journey_refund_caps, 197). Keyed to the
+  // journey so a panel switch never shows the previous order's numbers;
+  // null means "not read yet or read failed" and every consumer below
+  // falls back to the local derivation. The server still enforces.
+  const [refundCaps, setRefundCaps] = useState<{
+    journeyId: string;
+    caps: JourneyRefundCaps;
+  } | null>(null);
+  const capsFetchRef = useRef({ running: false, dirty: false });
   // T4a-2: the tax read lives in its own effect on stable keys only.
   // The board passes events as a freshly filtered array every render,
   // so keying on the array refires the effect about nine times a
@@ -1041,15 +1057,22 @@ export default function JourneyWorkspace({
   // effectively owes. T4a: the owed figure is amount due (price + tax
   // + charged fees) once the tax view lands; it equals price when no
   // snapshot exists. Every balance/credit read below uses it.
+  // T3b-3b: journey_refund_caps (197) is the authority for every cap
+  // and split below. While the read is null (loading or failed) each
+  // value falls back to the pre-197 client derivation, unchanged.
+  const caps =
+    refundCaps?.journeyId === journey.id ? refundCaps.caps : null;
   const returnedCents = returnedCreditCents(returnActions);
   const dueCents =
     journey.price !== null && journey.price !== undefined
       ? (taxView?.amount_due_cents ?? Math.round(journey.price * 100))
       : null;
   const effectiveTotal =
-    dueCents !== null
-      ? Math.max(0, dueCents - returnedCents) / 100
-      : null;
+    caps != null
+      ? caps.effective_cents / 100
+      : dueCents !== null
+        ? Math.max(0, dueCents - returnedCents) / 100
+        : null;
   // One expandable row per jurisdiction, summed across charge types.
   const jurisdictionRows = useMemo(
     () =>
@@ -1066,47 +1089,70 @@ export default function JourneyWorkspace({
   // Money the customer has over the effective total: the Credit due row,
   // its banner and the Record refund button all read this one number.
   const creditCents =
-    effectiveTotal !== null
-      ? Math.max(0, Math.round(paid * 100) - Math.round(effectiveTotal * 100))
-      : 0;
+    caps != null
+      ? caps.credit_cents
+      : effectiveTotal !== null
+        ? Math.max(0, Math.round(paid * 100) - Math.round(effectiveTotal * 100))
+        : 0;
+  // The pending return's caps entry carries its merchandise + tax
+  // share; the linked refund amount is its total_cents, never the
+  // merch-only refund_owed_cents.
+  const pendingCapsEntry = pendingLinkReady
+    ? findReturnCapsEntry(caps, pendingReturn!.action_id)
+    : null;
+  const linkedTotalCents = pendingLinkReady
+    ? pendingCapsEntry?.total_cents ?? pendingReturn!.refund_owed_cents ?? 0
+    : 0;
   const refundablePayments = useMemo(
     () => refundablePaymentEvents(events),
     [events]
-  );
-  const creditRefundPick = useMemo(
-    () =>
-      pickRefundPayment(
-        refundablePayments,
-        events,
-        pendingLinkReady
-          ? pendingReturn!.refund_owed_cents ?? 0
-          : Math.max(0, creditCents - heldReturnCents(returnActions))
-      ),
-    [refundablePayments, events, creditCents, pendingLinkReady, pendingReturn, returnActions]
   );
 
   // 162 hold rule: committed, un-refunded returns hold their owed refund
   // out of the credit. An unlinked refund may only touch the rest; when
   // a return is pending the rail links to it instead (and waits for the
   // original to be received, matching the server gate).
-  const heldCents = heldReturnCents(returnActions);
-  const allowedCredit = creditCents - heldCents;
-  const lockedRefundCents = refundLockedAmountCents({
-    canAdjust: canAdjustRefund,
-    linkedOwedCents: pendingLinkReady
-      ? pendingReturn!.refund_owed_cents
-      : null,
-    creditCents,
-    actions: returnActions,
-  });
+  const heldCents =
+    caps != null ? caps.held_return_cents : heldReturnCents(returnActions);
+  const allowedCredit =
+    caps != null ? caps.allowed_cents : creditCents - heldCents;
+  const creditRefundPick = useMemo(
+    () =>
+      pickRefundPayment(
+        refundablePayments,
+        events,
+        pendingLinkReady
+          ? linkedTotalCents
+          : Math.max(0, allowedCredit)
+      ),
+    [refundablePayments, events, linkedTotalCents, allowedCredit, pendingLinkReady]
+  );
+  const lockedRefundCents = pendingLinkReady
+    ? linkedCapsModal({
+        entry: pendingCapsEntry,
+        owedCentsFallback: pendingReturn!.refund_owed_cents ?? 0,
+        canAdjust: canAdjustRefund,
+      }).lockedAmountCents
+    : unlinkedCapsModal({ caps, canAdjust: canAdjustRefund })
+        ?.lockedAmountCents ??
+      refundLockedAmountCents({
+        canAdjust: canAdjustRefund,
+        linkedOwedCents: null,
+        creditCents,
+        actions: returnActions,
+      });
   // The server's ceiling for an unlinked refund: net paid minus money
   // held for every committed, un-refunded action on this order (162
-  // covers exchanges too). Linked refunds settle held money and are
-  // exempt, so the dialog only gets this when no action links.
-  const refundServerCapCents = unlinkedRefundCapCents(
-    Math.round(paid * 100),
-    heldActionCents(heldActions)
-  );
+  // covers exchanges too; 197 returns it as adjust_cap_cents, negative
+  // reads as 0). Linked refunds settle held money and are exempt, so
+  // the dialog only gets this when no action links.
+  const refundServerCapCents =
+    caps != null
+      ? Math.max(0, caps.adjust_cap_cents)
+      : unlinkedRefundCapCents(
+          Math.round(paid * 100),
+          heldActionCents(heldActions)
+        );
 
 
   // cancelled_at nulls the balance — a cancelled journey shows what was
@@ -1460,6 +1506,41 @@ export default function JourneyWorkspace({
   // interactions — journey.id alone doesn't change on refresh.
   const [activityRefreshKey, setActivityRefreshKey] = useState(0);
   const [creditRefundOpen, setCreditRefundOpen] = useState(false);
+
+  // T3b-3b fetch discipline: one journey_refund_caps call, refetched
+  // only when money can have moved - a new event (payment, refund,
+  // void; eventSignal) or a panel refresh (activityRefreshKey bumps on
+  // refund record/void, return commit and payment through
+  // handlePanelRefresh). One request in flight; a trigger during flight
+  // marks dirty and reruns once on landing. Zero calls while idle. A
+  // failed read keeps the last good caps; consumers fall back below.
+  useEffect(() => {
+    let alive = true;
+    const run = () => {
+      if (capsFetchRef.current.running) {
+        capsFetchRef.current.dirty = true;
+        return;
+      }
+      capsFetchRef.current.running = true;
+      fetchJourneyRefundCaps(journey.id)
+        .then((c) => {
+          if (alive && c) setRefundCaps({ journeyId: journey.id, caps: c });
+        })
+        .catch(() => {})
+        .finally(() => {
+          capsFetchRef.current.running = false;
+          if (capsFetchRef.current.dirty) {
+            capsFetchRef.current.dirty = false;
+            run();
+          }
+        });
+    };
+    run();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [journey.id, eventSignal, activityRefreshKey]);
   // JourneyActivity reports whether an inline form (pin panel,
   // schedule follow-up) has unsaved input or a save in flight.
   const [activityState, setActivityState] = useState({
@@ -2481,6 +2562,10 @@ export default function JourneyWorkspace({
                   onChanged={handlePanelRefresh}
                   followUps={followUps}
                   refreshKey={activityRefreshKey}
+                  orderHasTax={
+                    taxView?.snapshot != null &&
+                    (taxView?.tax_total_cents ?? 0) > 0
+                  }
                 />
               )}
             </div>
@@ -2591,6 +2676,7 @@ export default function JourneyWorkspace({
               pendingReturnRefund={pendingReturn}
               pendingReturnProductName={pendingReturnProductName}
               pendingReturnLinkReady={pendingLinkReady}
+              pendingReturnBreakdown={pendingCapsEntry}
               allowedCreditCents={allowedCredit}
               refundServerCapCents={refundServerCapCents}
             />
@@ -3210,16 +3296,9 @@ export default function JourneyWorkspace({
                         later update.
                       </p>
                     )}
-                    {effectiveTotal !== null &&
-                      Math.round(paid * 100) >
-                        Math.round(effectiveTotal * 100) && (
+                    {effectiveTotal !== null && creditCents > 0 && (
                         <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800">
-                          The customer has paid $
-                          {(
-                            (Math.round(paid * 100) -
-                              Math.round(effectiveTotal * 100)) /
-                            100
-                          ).toFixed(2)}{" "}
+                          The customer has paid ${(creditCents / 100).toFixed(2)}{" "}
                           more than the order total. Refund them in your
                           payment system, then record the refund here.
                         </p>
@@ -3935,7 +4014,7 @@ export default function JourneyWorkspace({
             // refund is unlinked and defaults to the free credit.
             defaultAmountCents={
               pendingLinkReady
-                ? pendingReturn!.refund_owed_cents ?? 0
+                ? linkedTotalCents
                 : Math.max(0, allowedCredit)
             }
             initialPaymentId={creditRefundPick.payment?.id}
@@ -3950,6 +4029,7 @@ export default function JourneyWorkspace({
             serverCapCents={
               pendingLinkReady ? null : refundServerCapCents
             }
+            linkedBreakdown={pendingLinkReady ? pendingCapsEntry : undefined}
             onClose={() => setCreditRefundOpen(false)}
             onRecorded={handlePanelRefresh}
           />

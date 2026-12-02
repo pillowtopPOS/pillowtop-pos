@@ -35,10 +35,16 @@ function money(cents: number | null | undefined): string {
 // refreshes the panel.
 export default function ReturnStartModal({
   evaluation,
+  orderHasTax = false,
   onClose,
   onCommitted,
 }: {
   evaluation: SleepTrialEvaluation;
+  // The order carries a frozen tax snapshot with tax collected, so the
+  // refund quote below (merchandise only) will pay back a tax share too.
+  // No number is shown here: the refund dialog after commit reads the
+  // server's per-action breakdown.
+  orderHasTax?: boolean;
   onClose: () => void;
   onCommitted: () => void;
 }) {
@@ -149,6 +155,11 @@ export default function ReturnStartModal({
                   {money(quote.refund_owed_cents)}
                 </dd>
               </div>
+              {orderHasTax && (
+                <p className="text-xs text-slate-500">
+                  Tax on this item is refunded with the payout.
+                </p>
+              )}
             </dl>
             {!eligible && (
               <p className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

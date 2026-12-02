@@ -219,6 +219,7 @@ export default function SleepTrialSection({
   onChanged,
   followUps,
   refreshKey = 0,
+  orderHasTax = false,
 }: {
   journey: JourneyWithDetails;
   currentEmployee: Employee | null;
@@ -231,6 +232,11 @@ export default function SleepTrialSection({
   // anywhere on the order) so the milestone card re-reads its actions
   // without a full section reload.
   refreshKey?: number;
+  // The order has a frozen tax snapshot with tax collected (journey
+  // tax view, 193): refund quotes show merchandise only, so the return
+  // start modal and the refund-owed line add a note that tax comes
+  // back with the payout.
+  orderHasTax?: boolean;
 }) {
   const [concerns, setConcerns] = useState<SleepConcern[]>([]);
   const [issues, setIssues] = useState<SleepConcernIssue[]>([]);
@@ -582,6 +588,7 @@ export default function SleepTrialSection({
             }
             onExchangeChanged={refresh}
             canStartReturn={permKeys.has("sleep_trial.start_return")}
+            orderHasTax={orderHasTax}
           />
           {orderedEvals.length > 1 &&
             (showAllTrials ? (
@@ -603,6 +610,7 @@ export default function SleepTrialSection({
                     exchangeAction={actionByItem[e.trial_item_id] ?? null}
                     onExchangeChanged={refresh}
                     canStartReturn={permKeys.has("sleep_trial.start_return")}
+                    orderHasTax={orderHasTax}
                   />
                 </div>
               ))
@@ -1005,6 +1013,7 @@ export default function SleepTrialSection({
       {returnEval && (
         <ReturnStartModal
           evaluation={returnEval}
+          orderHasTax={orderHasTax}
           onClose={() => setReturnEval(null)}
           onCommitted={refresh}
         />
@@ -1033,6 +1042,7 @@ function TrialHeroCard({
   exchangeAction = null,
   onExchangeChanged,
   canStartReturn = false,
+  orderHasTax = false,
 }: {
   evaluation: SleepTrialEvaluation;
   onAction: (action: string) => void;
@@ -1044,6 +1054,7 @@ function TrialHeroCard({
   exchangeAction?: ExchangeActionRead | null;
   onExchangeChanged?: () => void | Promise<void>;
   canStartReturn?: boolean;
+  orderHasTax?: boolean;
 }) {
   const status = e.headline?.status ?? "UNKNOWN";
   const actionKey = headlineAction(e);
@@ -1270,13 +1281,22 @@ function TrialHeroCard({
             ) : (exchangeAction?.refund_owed_cents ?? 0) > 0 &&
               exchangeAction?.refund_recorded_at == null ? (
               // Pre-091 fallback: get_exchange_action has no milestones
-              // yet, so only the plain refund line is knowable.
-              <p className="mt-1 text-xs font-medium text-amber-800">
-                Refund owed to customer: $
-                {((exchangeAction?.refund_owed_cents ?? 0) / 100).toFixed(2)}.
-                Issue it in your payment system. PillowTop will record it in a
-                later update.
-              </p>
+              // yet, so only the plain refund line is knowable. The
+              // amount is merchandise only; a taxed order refunds its
+              // tax share with the payout.
+              <>
+                <p className="mt-1 text-xs font-medium text-amber-800">
+                  Refund owed to customer: $
+                  {((exchangeAction?.refund_owed_cents ?? 0) / 100).toFixed(2)}.
+                  Issue it in your payment system. PillowTop will record it in a
+                  later update.
+                </p>
+                {orderHasTax && (
+                  <p className="mt-0.5 text-xs text-amber-800">
+                    Tax on this item is refunded with the payout.
+                  </p>
+                )}
+              </>
             ) : null)}
         </div>
       </div>
