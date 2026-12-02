@@ -8,6 +8,7 @@
 // the 198 spec.
 
 import {
+  DELIVERY_FEE_BASIS_OPTIONS,
   TAX_ATTESTATION_TEXT,
   TAX_ATTESTATION_VERSION,
   taxAttestationRequired,
@@ -98,6 +99,30 @@ check(
       "configure. I am responsible for confirming my tax settings with my " +
       "own tax advisor. PillowTop records tax and refunds but does not " +
       "file or remit tax."
+);
+
+// ---- fee basis select options (198 follow-up A) ----
+check(
+  "basis select offers exactly two options",
+  DELIVERY_FEE_BASIS_OPTIONS.length === 2
+);
+check(
+  "PER_ORDER option maps to the stored value",
+  DELIVERY_FEE_BASIS_OPTIONS.some(
+    (o) => o.value === "PER_ORDER" && o.label === "Once per delivery order"
+  )
+);
+check(
+  "PER_STOP option maps to the stored value",
+  DELIVERY_FEE_BASIS_OPTIONS.some(
+    (o) => o.value === "PER_STOP" && o.label === "Once per delivery stop"
+  )
+);
+check(
+  "option values are exactly the server enum",
+  DELIVERY_FEE_BASIS_OPTIONS.every(
+    (o) => o.value === "PER_ORDER" || o.value === "PER_STOP"
+  )
 );
 
 console.log(failures === 0 ? "ALL PASS" : `${failures} FAILURES`);

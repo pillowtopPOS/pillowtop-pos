@@ -17,6 +17,7 @@ import {
   applyDeliveryFeePreset,
   applyExemptReasonsPreset,
   applyTaxPreset,
+  DELIVERY_FEE_BASIS_OPTIONS,
   fetchChargeTypeRules,
   fetchCompanyTaxSettings,
   fetchDeliveryFeeRules,
@@ -702,13 +703,18 @@ function FeesSection({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [presetExempt, setPresetExempt] = useState(false);
 
-  async function toggle(rule: DeliveryFeeRule, patch: Partial<DeliveryFeeRule>) {
+  // keepFlag sends null for the exempt flag so edits to other fields
+  // cannot clobber it with stale UI state (server: null = keep).
+  async function toggle(
+    rule: DeliveryFeeRule,
+    patch: Partial<DeliveryFeeRule>,
+    keepFlag = false
+  ) {
     setBusy(true);
     setError(null);
     try {
-      await saveDeliveryFeeRule({ ...rule, ...patch });
+      await saveDeliveryFeeRule({ ...rule, ...patch }, keepFlag ? null : undefined);
       await onSaved();
       flashSaved(`fee-${rule.id}`);
     } catch (e) {
@@ -725,7 +731,10 @@ function FeesSection({
       await applyDeliveryFeePreset({
         preset: "CO_RDF",
         active: false,
-        appliesToExempt: presetExempt,
+        // The preset always writes false for the exempt flag now that
+        // the rule editor owns it; Colorado's default is not to charge
+        // exempt orders. Re-applying resets the flag to false.
+        appliesToExempt: false,
       });
       await onSaved();
     } catch (e) {
@@ -743,9 +752,24 @@ function FeesSection({
             <span className="font-medium text-slate-900">
               {f.state} {f.legal_label}
             </span>
-            <span className="text-slate-500">
-              {f.basis === "PER_STOP" ? "per stop" : "per order"}
-            </span>
+            <select
+              value={f.basis}
+              disabled={busy}
+              onChange={(e) =>
+                void toggle(
+                  f,
+                  { basis: e.target.value as DeliveryFeeRule["basis"] },
+                  true
+                )
+              }
+              className="rounded-md border border-slate-300 bg-white px-2 py-0.5 text-sm text-slate-700 disabled:opacity-50"
+            >
+              {DELIVERY_FEE_BASIS_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
             {f.min_taxable_goods_cents > 0 && (
               <span className="text-slate-500">
                 min goods {formatCents(f.min_taxable_goods_cents)}
@@ -756,13 +780,17 @@ function FeesSection({
             </span>
             <SavedFlash k={`fee-${f.id}`} flash={flash} />
           </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Colorado charges the fee once per retail delivery. Other
+            states may differ. Check your state&apos;s rules.
+          </p>
           <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm">
             <label className="flex items-center gap-1.5">
               <input
                 type="checkbox"
                 checked={f.active}
                 disabled={busy}
-                onChange={(e) => void toggle(f, { active: e.target.checked })}
+                onChange={(e) => void toggle(f, { active: e.target.checked }, true)}
               />
               Active
             </label>
@@ -771,7 +799,7 @@ function FeesSection({
                 type="checkbox"
                 checked={f.absorbed}
                 disabled={busy}
-                onChange={(e) => void toggle(f, { absorbed: e.target.checked })}
+                onChange={(e) => void toggle(f, { absorbed: e.target.checked }, true)}
               />
               Absorbed by store
             </label>
@@ -818,14 +846,6 @@ function FeesSection({
         >
           Apply Colorado delivery fee preset
         </button>
-        <label className="flex items-center gap-1.5 text-slate-600">
-          <input
-            type="checkbox"
-            checked={presetExempt}
-            onChange={(e) => setPresetExempt(e.target.checked)}
-          />
-          Fee applies to exempt orders
-        </label>
         <span className="text-xs text-slate-500">
           The rule is created inactive; turn it on above.
         </span>

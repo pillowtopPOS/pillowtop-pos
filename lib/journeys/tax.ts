@@ -278,7 +278,20 @@ export async function fetchDeliveryFeeRules(): Promise<DeliveryFeeRule[]> {
   return (data ?? []) as DeliveryFeeRule[];
 }
 
-export async function saveDeliveryFeeRule(rule: DeliveryFeeRule): Promise<void> {
+// Fee basis options for the Settings > Tax rule editor. Value is what
+// upsert_delivery_fee_rule stores in delivery_fee_rules.basis.
+export const DELIVERY_FEE_BASIS_OPTIONS = [
+  { value: "PER_ORDER", label: "Once per delivery order" },
+  { value: "PER_STOP", label: "Once per delivery stop" },
+] as const;
+
+// exemptFlag: undefined sends the rule's own flag (the exempt checkbox
+// path); null tells the server to keep the stored value, so edits to
+// other fields can never clobber the flag with stale UI state.
+export async function saveDeliveryFeeRule(
+  rule: DeliveryFeeRule,
+  exemptFlag?: boolean | null
+): Promise<void> {
   const supabase = createClient();
   const { error } = await supabase.rpc("upsert_delivery_fee_rule", {
     p_id: rule.id,
@@ -290,7 +303,8 @@ export async function saveDeliveryFeeRule(rule: DeliveryFeeRule): Promise<void> 
     p_fee_taxable: rule.fee_taxable,
     p_absorbed: rule.absorbed,
     p_active: rule.active,
-    p_fee_applies_to_exempt_orders: rule.fee_applies_to_exempt_orders,
+    p_fee_applies_to_exempt_orders:
+      exemptFlag === undefined ? rule.fee_applies_to_exempt_orders : exemptFlag,
   });
   if (error) throw new Error(error.message);
 }

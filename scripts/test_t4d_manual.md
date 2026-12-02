@@ -63,12 +63,20 @@ Expected after each save: the page reloads its lists once (no timers), a
 
 ## E. Delivery fees
 - [ ] "Apply Colorado delivery fee preset" -> rule appears: CO Retail
-      Delivery Fee, per stop, inactive, schedules 28¢ from 2025-07-01 to
+      Delivery Fee, "Once per delivery order" selected in the basis
+      dropdown, inactive, schedules 28¢ from 2025-07-01 to
       2026-06-30 and 31¢ from 2026-07-01.
-- [ ] Check "Fee applies to exempt orders" before applying -> the rule
-      shows "Applies to exempt orders: Yes" after apply. Apply it again
-      unchecked -> "No". Reload the page -> the flag still reads from
-      the server (list_delivery_fee_rules returns it).
+- [ ] Basis dropdown: pick "Once per delivery stop" -> "Saved" appears
+      beside the rule; reload -> still per stop. Pick "Once per
+      delivery order" -> Saved; reload -> still per order. Help line
+      under it: "Colorado charges the fee once per retail delivery.
+      Other states may differ. Check your state's rules."
+- [ ] Check "Charge this fee on tax-exempt orders" on the rule ->
+      Saved; reload -> still checked. Help line: "Most states do not
+      charge the fee when the buyer is tax exempt."
+- [ ] There is no exempt checkbox next to the preset button; the
+      preset always writes the flag false. Re-applying the preset
+      resets the flag to false (and the rule back to inactive).
 - [ ] Toggle Active -> "Saved" appears beside the rule; reload -> still on.
 - [ ] Toggle Absorbed -> "Saved"; reload -> still on.
 - [ ] Schedules listed read-only; no schedule editor.
