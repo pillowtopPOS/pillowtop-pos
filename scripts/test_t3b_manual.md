@@ -87,5 +87,25 @@ non-adjust sales employee.
       If it appears, report the code - do not trust the fallback.
 - [ ] While the caps read is missing on a snapshotted order (throttle
       or block the rpc call to test): the rail reads "Balance
-      unavailable", no Balance-due row, and all Record refund entry
-      points hide. An order with NO snapshot keeps the old behavior.
+      unavailable", no Balance-due row, no Returned/Effective total
+      rows, a "Try again" link re-runs the read, and all Record refund
+      entry points hide. Refocusing the window retries once
+      automatically. An order with NO snapshot keeps the old behavior.
+
+## H. Totals block footing (3d)
+On SJ-MS00300 (the Batch AQ/AR order: $123.45 + $20.10 tax = $143.55
+due, returned and refunded $129.18 = $111.10 merch + $18.08 tax,
+paid $143.55):
+
+- [ ] The totals block foots: Total $143.55, Returned -$129.18,
+      Effective total $14.37, Paid $14.37, Balance due $0.00. Both the
+      owner and the sales login must show the same numbers.
+- [ ] Under Returned, the split line reads "Merchandise $111.10, Tax
+      $18.08". Untaxed orders show no split line.
+- [ ] On any taxed order where allowed_cents is 0 and no return is
+      pending, the payment-row Record refund button does not render
+      (it used to open a dialog locked to $0). An adjust caller still
+      sees it whenever adjust_cap_cents > 0.
+- [ ] The same footing holds after a partial refund and after a
+      restocking-fee return: Returned equals the refund total the
+      server recorded (merch + tax share), never merch alone.

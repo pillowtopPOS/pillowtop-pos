@@ -8,7 +8,10 @@
 import {
   findReturnCapsEntry,
   linkedCapsModal,
+  refundEntryNothingDue,
   refundMoneySource,
+  returnsSplit,
+  totalsReturnedCents,
   unlinkedCapsModal,
   type JourneyRefundCaps,
   type RefundCapsReturn,
@@ -241,6 +244,173 @@ check(
     zero.nothingDue === true && zero.lockedAmountCents === 0
   );
 }
+
+// --- T3b-3d: the totals block foots on server numbers -------------------------
+// SJ-MS00300: $123.45 + $20.10 tax = $143.55 due, full return refunded
+// $129.18 ($111.10 merch + $18.08 tax), paid $143.55 -> effective $14.37.
+// Returned must be due - effective (12918), so Total - Returned =
+// Effective = Paid -> Balance 0. The merch-only number (11110) is the
+// bug this section guards.
+
+{
+  const c = caps({
+    amount_due_cents: 14355,
+    price_cents: 12345,
+    net_paid_cents: 1437,
+    effective_cents: 1437,
+    returns: [
+      ret({
+        merch_cents: 11110,
+        tax_cents: 1808,
+        total_cents: 12918,
+        status: "COMPLETED",
+        refund_recorded: true,
+      }),
+    ],
+  });
+  const returned = totalsReturnedCents({
+    caps: c,
+    capsUnavailable: false,
+    merchReturnedCents: 11110,
+  });
+  check(
+    "footing taxed full refund: returned = due - effective",
+    returned === 12918,
+    `got ${returned}`
+  );
+  check(
+    "footing taxed full refund: due - returned = effective",
+    c.amount_due_cents - returned === c.effective_cents
+  );
+  const split = returnsSplit(c)!;
+  check(
+    "footing taxed full refund: split merch + tax",
+    split.merch_cents === 11110 && split.tax_cents === 1808
+  );
+}
+
+{
+  // Partial refund: $80.00 merch + $6.40 tax refunded of the $143.55.
+  const c = caps({
+    amount_due_cents: 14355,
+    effective_cents: 5715,
+    returns: [ret({ merch_cents: 8000, tax_cents: 640, total_cents: 8640 })],
+  });
+  const returned = totalsReturnedCents({
+    caps: c,
+    capsUnavailable: false,
+    merchReturnedCents: 8000,
+  });
+  check(
+    "footing partial refund: returned includes tax share",
+    returned === 8640 && c.amount_due_cents - returned === 5715
+  );
+}
+
+{
+  // Restocking fee: $20 fee kept, refund = merch 8000 + fee's tax share.
+  const c = caps({
+    amount_due_cents: 14355,
+    effective_cents: 14355 - 8640,
+    returns: [ret({ merch_cents: 8000, tax_cents: 640, total_cents: 8640 })],
+  });
+  check(
+    "footing restocking fee: returned = merch + proportional tax",
+    totalsReturnedCents({
+      caps: c,
+      capsUnavailable: false,
+      merchReturnedCents: 8000,
+    }) === 8640
+  );
+}
+
+{
+  // Untaxed: amount due equals price, returned is merch only and the
+  // server number equals the local fallback.
+  const c = caps({
+    amount_due_cents: 5000,
+    price_cents: 5000,
+    effective_cents: 2000,
+    returns: [ret({ merch_cents: 3000, tax_cents: 0, total_cents: 3000 })],
+  });
+  check(
+    "footing untaxed: returned = merch owed",
+    totalsReturnedCents({
+      caps: c,
+      capsUnavailable: false,
+      merchReturnedCents: 3000,
+    }) === 3000
+  );
+}
+
+{
+  // Unavailable (null caps on a snapshotted order): returned 0 hides
+  // the Returned and Effective total rows; no snapshot keeps merch.
+  check(
+    "unavailable: returned 0 hides rows",
+    totalsReturnedCents({
+      caps: null,
+      capsUnavailable: true,
+      merchReturnedCents: 11110,
+    }) === 0
+  );
+  check(
+    "no snapshot: merch fallback kept",
+    totalsReturnedCents({
+      caps: null,
+      capsUnavailable: false,
+      merchReturnedCents: 11110,
+    }) === 11110
+  );
+}
+
+// --- T3b-3d: payment-row refund button hides on nothing refundable ------------
+
+check(
+  "button hides at allowed 0 (sales)",
+  refundEntryNothingDue({
+    pendingReturnLinked: false,
+    canAdjust: false,
+    allowedCents: 0,
+    adjustCapCents: 1437,
+  }) === true
+);
+check(
+  "button stays for adjust cap room",
+  refundEntryNothingDue({
+    pendingReturnLinked: false,
+    canAdjust: true,
+    allowedCents: 0,
+    adjustCapCents: 1000,
+  }) === false
+);
+check(
+  "button hides at adjust cap 0",
+  refundEntryNothingDue({
+    pendingReturnLinked: false,
+    canAdjust: true,
+    allowedCents: -50,
+    adjustCapCents: 0,
+  }) === true
+);
+check(
+  "button stays with a pending return",
+  refundEntryNothingDue({
+    pendingReturnLinked: true,
+    canAdjust: false,
+    allowedCents: 0,
+    adjustCapCents: 0,
+  }) === false
+);
+check(
+  "button stays with free credit",
+  refundEntryNothingDue({
+    pendingReturnLinked: false,
+    canAdjust: false,
+    allowedCents: 1000,
+    adjustCapCents: 1000,
+  }) === false
+);
 
 if (failures > 0) {
   console.log(`\n${failures} check(s) failed`);

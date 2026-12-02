@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, MoreHorizontal, Trash2, Truck, X, Copy,
 } from "lucide-react";
@@ -41,7 +41,10 @@ import {
   fetchJourneyRefundCaps,
   findReturnCapsEntry,
   linkedCapsModal,
+  refundEntryNothingDue,
   refundMoneySource,
+  returnsSplit,
+  totalsReturnedCents,
   unlinkedCapsModal,
   type JourneyRefundCaps,
 } from "@/lib/journeys/refundCaps";
@@ -873,6 +876,30 @@ export default function JourneyWorkspace({
     caps: JourneyRefundCaps;
   } | null>(null);
   const capsFetchRef = useRef({ running: false, dirty: false });
+  const capsAliveRef = useRef(false);
+  // One request in flight; a trigger during flight marks dirty and
+  // reruns once on landing. Stable callback so the effect, the "Try
+  // again" link and the window-focus retry (3d) share the same guard.
+  const fetchCaps = useCallback(() => {
+    if (capsFetchRef.current.running) {
+      capsFetchRef.current.dirty = true;
+      return;
+    }
+    capsFetchRef.current.running = true;
+    fetchJourneyRefundCaps(journey.id)
+      .then((c) => {
+        if (capsAliveRef.current && c)
+          setRefundCaps({ journeyId: journey.id, caps: c });
+      })
+      .catch(() => {})
+      .finally(() => {
+        capsFetchRef.current.running = false;
+        if (capsFetchRef.current.dirty) {
+          capsFetchRef.current.dirty = false;
+          fetchCaps();
+        }
+      });
+  }, [journey.id]);
   // T4a-2: the tax read lives in its own effect on stable keys only.
   // The board passes events as a freshly filtered array every render,
   // so keying on the array refires the effect about nine times a
@@ -1162,6 +1189,25 @@ export default function JourneyWorkspace({
           heldActionCents(heldActions)
         );
 
+  // T3b-3d: while a snapshotted order's caps read is missing, one
+  // automatic retry per window-focus regain. The callback goes through
+  // the same one-in-flight guard, so rapid focusing stays cheap.
+  useEffect(() => {
+    if (!capsUnavailable) return;
+    const onFocus = () => fetchCaps();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [capsUnavailable, fetchCaps]);
+
+  // Nothing this caller can refund: non-adjust callers need free
+  // credit (allowed), adjust callers room under the cap. A pending
+  // return keeps the button - it is the linked-refund entry point.
+  const refundNothingDue = refundEntryNothingDue({
+    pendingReturnLinked: pendingReturn != null,
+    canAdjust: canAdjustRefund,
+    allowedCents: allowedCredit,
+    adjustCapCents: refundServerCapCents ?? 0,
+  });
 
   // cancelled_at nulls the balance — a cancelled journey shows what was
   // agreed/paid (and any credit due back) but never an amount still owed.
@@ -1523,29 +1569,10 @@ export default function JourneyWorkspace({
   // marks dirty and reruns once on landing. Zero calls while idle. A
   // failed read keeps the last good caps; consumers fall back below.
   useEffect(() => {
-    let alive = true;
-    const run = () => {
-      if (capsFetchRef.current.running) {
-        capsFetchRef.current.dirty = true;
-        return;
-      }
-      capsFetchRef.current.running = true;
-      fetchJourneyRefundCaps(journey.id)
-        .then((c) => {
-          if (alive && c) setRefundCaps({ journeyId: journey.id, caps: c });
-        })
-        .catch(() => {})
-        .finally(() => {
-          capsFetchRef.current.running = false;
-          if (capsFetchRef.current.dirty) {
-            capsFetchRef.current.dirty = false;
-            run();
-          }
-        });
-    };
-    run();
+    capsAliveRef.current = true;
+    fetchCaps();
     return () => {
-      alive = false;
+      capsAliveRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [journey.id, eventSignal, activityRefreshKey]);
@@ -2688,6 +2715,7 @@ export default function JourneyWorkspace({
               allowedCreditCents={allowedCredit}
               refundServerCapCents={refundServerCapCents}
               refundCapsUnavailable={capsUnavailable}
+              refundNothingDue={refundNothingDue}
             />
 
             {events.some((e) => e.outcome === "UNKNOWN") && canReconcile && (
@@ -3251,12 +3279,26 @@ export default function JourneyWorkspace({
                         ? `Deposit paid $${paid.toFixed(2)} of $${effectiveTotal.toFixed(2)}`
                         : `Balance due $${(effectiveTotal - paid).toFixed(2)}`}
                     </p>
+                    {capsUnavailable && (
+                      <button
+                        type="button"
+                        onClick={fetchCaps}
+                        className="mt-1 text-xs font-medium text-blue-600 hover:underline"
+                      >
+                        Try again
+                      </button>
+                    )}
                     <div className="mt-1">
                       {journey.price !== null && journey.price !== undefined && (
                         <PricingTotals
                           subtotalCents={Math.round(journey.price * 100)}
                           paidCents={Math.round(paid * 100)}
-                          returnedCents={returnedCents}
+                          returnedCents={totalsReturnedCents({
+                            caps,
+                            capsUnavailable,
+                            merchReturnedCents: returnedCents,
+                          })}
+                          returnedSplit={returnsSplit(caps)}
                           balanceCents={
                             balance === null
                               ? null

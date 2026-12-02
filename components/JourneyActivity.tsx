@@ -203,6 +203,7 @@ export default function JourneyActivity({
   allowedCreditCents = 0,
   refundServerCapCents = null,
   refundCapsUnavailable = false,
+  refundNothingDue = false,
 }: {
   journey: JourneyWithDetails;
   stores?: { id: string; name: string }[];
@@ -241,6 +242,11 @@ export default function JourneyActivity({
   // order. Refund entry points hide entirely - the client cannot quote
   // a correct amount and the rail already reads "Balance unavailable".
   refundCapsUnavailable?: boolean;
+  // T3b-3d: nothing this caller can refund (no free credit for
+  // non-adjust callers, no room under the cap for adjust callers, no
+  // pending return to link). The button hides instead of opening a
+  // dialog locked to $0.
+  refundNothingDue?: boolean;
 }) {
   const [interactions, setInteractions] = useState<JourneyInteraction[]>([]);
   const [extraLines, setExtraLines] = useState<
@@ -709,7 +715,8 @@ export default function JourneyActivity({
                 </p>
                 {canRecordRefund &&
                   refundableCents > 0 &&
-                  !refundCapsUnavailable && (
+                  !refundCapsUnavailable &&
+                  !refundNothingDue && (
                   <button
                     onClick={() => setRefundTarget(e)}
                     disabled={

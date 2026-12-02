@@ -61,6 +61,7 @@ export default function PricingTotals({
   subtotalCents,
   paidCents,
   returnedCents = 0,
+  returnedSplit = null,
   balanceCents,
   providerEnabled,
   hasSnapshot,
@@ -81,8 +82,13 @@ export default function PricingTotals({
   subtotalCents: number;
   paidCents: number;
   // Committed/completed returns lower what is owed (returns.ts stays
-  // price-based server-side; this is display only).
+  // price-based server-side; this is display only). T3b-3d: from
+  // server caps this is the refund TOTAL including tax shares, so the
+  // block foots (Total - Returned = Effective total).
   returnedCents?: number;
+  // Merchandise vs tax split of the returned amount (from caps.returns);
+  // shown as a sub-line under Returned when tax is part of it.
+  returnedSplit?: { merch_cents: number; tax_cents: number } | null;
   // null hides the Balance due / Credit due rows (cancelled orders).
   balanceCents?: number | null;
   providerEnabled: boolean;
@@ -263,6 +269,16 @@ export default function PricingTotals({
               -{formatCents(returnedCents)}
             </span>
           </Row>
+          {returnedSplit && returnedSplit.tax_cents > 0 && (
+            <div
+              className={`pl-4 text-slate-500 ${
+                dense ? "text-[11px]" : "text-xs"
+              }`}
+            >
+              Merchandise {formatCents(returnedSplit.merch_cents)}, Tax{" "}
+              {formatCents(returnedSplit.tax_cents)}
+            </div>
+          )}
           <Row label="Effective total" dense={dense}>
             {formatCents(effectiveTotalCents)}
           </Row>

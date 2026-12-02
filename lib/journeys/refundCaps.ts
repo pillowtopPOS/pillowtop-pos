@@ -105,6 +105,56 @@ export function refundMoneySource(opts: {
   return opts.hasSnapshot ? "unavailable" : "fallback";
 }
 
+// T3b-3d: the value the totals block subtracts as "Returned". The
+// server number is amount due minus effective total - the returned
+// merchandise AND its tax share, so the block foots (Total - Returned
+// = Effective total). With no caps read: 0 while unavailable (hides
+// both rows on a snapshotted order), else the merch-only fallback,
+// which is already exact on untaxed orders.
+export function totalsReturnedCents(opts: {
+  caps: JourneyRefundCaps | null;
+  capsUnavailable: boolean;
+  merchReturnedCents: number;
+}): number {
+  if (opts.caps) {
+    return Math.max(0, opts.caps.amount_due_cents - opts.caps.effective_cents);
+  }
+  return opts.capsUnavailable ? 0 : opts.merchReturnedCents;
+}
+
+// Merchandise vs tax split of everything returned, summed across
+// caps.returns (pending and recorded alike - both lower the effective
+// total). null when there is nothing to break out.
+export function returnsSplit(
+  caps: JourneyRefundCaps | null
+): { merch_cents: number; tax_cents: number } | null {
+  if (!caps || caps.returns.length === 0) return null;
+  let merch = 0;
+  let tax = 0;
+  for (const r of caps.returns) {
+    merch += r.merch_cents;
+    tax += r.tax_cents;
+  }
+  return { merch_cents: merch, tax_cents: tax };
+}
+
+// Whether the payment-row Record refund button has anything to offer.
+// The ceiling is role-scoped: a non-adjust caller refunds only the
+// allowed credit, an adjust caller anything up to the cap - so
+// "nothing refundable" is allowed <= 0 for one and adjust_cap <= 0
+// for the other. A pending return keeps the button (it is the linked
+// refund entry point).
+export function refundEntryNothingDue(opts: {
+  pendingReturnLinked: boolean;
+  canAdjust: boolean;
+  allowedCents: number;
+  adjustCapCents: number;
+}): boolean {
+  if (opts.pendingReturnLinked) return false;
+  const ceiling = opts.canAdjust ? opts.adjustCapCents : opts.allowedCents;
+  return ceiling <= 0;
+}
+
 // The caps entry for one return action. A missing entry means the caps
 // predate the commit - callers fall back to refund_owed_cents and the
 // server answers with the exact required amount.
