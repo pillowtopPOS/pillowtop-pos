@@ -3,6 +3,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import Sidebar from "@/components/Sidebar";
 import CallAlert from "@/components/CallAlert";
+import ReadyToScheduleAlert from "@/components/ReadyToScheduleAlert";
 import DomGuard from "@/components/DomGuard";
 
 const inter = Inter({
@@ -26,6 +27,7 @@ export default function RootLayout({
       <body className="min-h-screen">
         <Sidebar>{children}</Sidebar>
         <CallAlert />
+        <ReadyToScheduleAlert />
         <DomGuard />
       </body>
     </html>

@@ -1,7 +1,18 @@
 import { createClient } from "@/lib/supabase/client";
 import { fetchCurrentEmployee } from "@/lib/journeys/queries";
 import { resolveCallStoreId } from "@/lib/delivery/calls";
+import {
+  READY_TO_SCHEDULE_CHANGED_EVENT,
+  type ReadyAlertState,
+} from "@/lib/delivery/readyAlert";
 import { localTodayISO } from "@/lib/dates";
+
+/** Re-check the ready-to-schedule pop-up after a stock/stop/call
+ *  change. No-op when there is no window (SSR, tests). */
+function notifyReadyToScheduleChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(READY_TO_SCHEDULE_CHANGED_EVENT));
+}
 
 export type DeliveryTruckDay = {
   truck_id: string;
@@ -369,6 +380,7 @@ export async function bookDeliveryStop(
     }
   );
   if (error) throw error;
+  notifyReadyToScheduleChanged();
   return data as string;
 }
 
@@ -388,6 +400,7 @@ export async function rescheduleDeliveryStop(
     }
   );
   if (error) throw error;
+  notifyReadyToScheduleChanged();
   return data as string;
 }
 
@@ -402,6 +415,7 @@ export async function cancelDeliveryStop(
     { p_stop_id: stopId, p_reason: reason }
   );
   if (error) throw error;
+  notifyReadyToScheduleChanged();
 }
 
 /** Company cutoff setting + whether the caller may edit it. */
@@ -800,6 +814,28 @@ export async function fetchDeliveryCallAlert(storeId: string | null): Promise<{
     store_id: d?.store_id ?? null,
     store_name: d?.store_name ?? null,
     total_stops: d?.total_stops ?? 0,
+  };
+}
+
+/** Pop-up feed (m199): eligibility, the resolved store, and the
+ *  ready delivery orders waiting to be scheduled. Throws on RPC
+ *  error so callers can stay silent when it is not installed. */
+export async function fetchReadyToScheduleAlert(
+  storeId: string | null
+): Promise<ReadyAlertState> {
+  const supabase = createClient();
+  const { data, error } = await (supabase as any).rpc(
+    "get_ready_to_schedule_alert",
+    { p_store_id: storeId }
+  );
+  if (error) throw new Error(error.message);
+  const d = data as ReadyAlertState | null;
+  return {
+    eligible: d?.eligible === true,
+    store_id: d?.store_id ?? null,
+    store_name: d?.store_name ?? null,
+    count: d?.count ?? 0,
+    items: Array.isArray(d?.items) ? d.items : [],
   };
 }
 

@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { READY_TO_SCHEDULE_CHANGED_EVENT } from "@/lib/delivery/readyAlert";
 import { localTodayISO } from "@/lib/dates";
 
 // ============================================================
@@ -110,6 +111,11 @@ export async function logDeliveryContact(input: {
     }
   );
   if (error) throw new Error(error.message);
+  // A logged scheduling call drops the order off the ready-to-schedule
+  // pop-up (the 24-hour call exclusion) - re-check immediately.
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(READY_TO_SCHEDULE_CHANGED_EVENT));
+  }
   return data as string;
 }
 

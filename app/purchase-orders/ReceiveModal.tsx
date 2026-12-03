@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import Modal from "@/components/Modal";
+import { READY_TO_SCHEDULE_CHANGED_EVENT } from "@/lib/delivery/readyAlert";
 import type { PurchaseOrder, POProduct } from "@/lib/purchase-orders/queries";
 
 export default function ReceiveModal({
@@ -95,6 +96,9 @@ export default function ReceiveModal({
     setUnitNumbers(created);
     setReceived(true);
     setSubmitting(false);
+    // A receive may have freed delivery orders into Ready to Schedule;
+    // the app-level pop-up listens for this.
+    window.dispatchEvent(new Event(READY_TO_SCHEDULE_CHANGED_EVENT));
     if (created.length === 0) {
       onClose();
     }
