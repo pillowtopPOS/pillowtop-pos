@@ -5,9 +5,11 @@ import Modal from "@/components/Modal";
 import { Phone } from "lucide-react";
 import { formatPhoneDashed } from "@/lib/delivery/calls";
 import {
+  CALLBACK_PRESETS,
   CONTACT_OUTCOMES,
   HOLD_OUTCOMES,
   addDaysToISODate,
+  callbackPresetDate,
   contactWhenLabel,
   getDeliveryContactHistory,
   getDeliveryContactHoldDaysCached,
@@ -221,8 +223,25 @@ export default function DeliveryContactModal({
             >
               {datePrefilled
                 ? "Reach out again on"
-                : "Callback date (optional)"}
+                : callbackRequired
+                  ? "Callback date (required)"
+                  : "Callback date (optional)"}
             </label>
+            <div className="mt-1 flex flex-wrap gap-1.5">
+              {CALLBACK_PRESETS.map((p) => (
+                <button
+                  key={p.days}
+                  type="button"
+                  data-testid={`contact-callback-preset-${p.days}`}
+                  onClick={() =>
+                    setCallbackAfter(callbackPresetDate(p.days, localTodayISO()))
+                  }
+                  className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
             <input
               id="contact-callback-date"
               data-testid="contact-callback-date"

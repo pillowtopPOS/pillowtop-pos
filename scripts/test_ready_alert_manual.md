@@ -1,7 +1,7 @@
-# Ready-to-schedule pop-up manual test (m199)
+# Ready-to-schedule pop-up manual test (m199 + m200)
 
 Client + RPC shipped uncommitted pending the harness. Dev server at
-localhost:3000, TEST database with migrations through 199 applied.
+localhost:3000, TEST database with migrations through 200 applied.
 
 Two logins in two browsers (or one browser + one incognito window):
 - Window A: a user whose home/active store is the store receiving stock.
@@ -45,11 +45,39 @@ Two logins in two browsers (or one browser + one incognito window):
 
 - [ ] Log a scheduling call on the order (DeliveryContactPanel
       "Log a call", any outcome) -> pop-up rechecks immediately and the
-      order is gone for 24 hours.
+      order is gone for 48 hours (m200 raised it from 24).
 - [ ] Book the order onto a delivery day (order leaves Ready to
-      Schedule) -> pop-up no longer lists it. Cancel the stop -> the
-      order comes back, pop-up re-lists it.
+      Schedule) -> pop-up no longer lists it. The hold is ignored from
+      then on; a booking also clears the customer-level contact hold.
+      Cancel the stop -> the order comes back, pop-up re-lists it.
 - [ ] Pickup-only orders never appear; cancelled orders never appear.
+
+## G. "Customer not ready, will call us back" hold (m200)
+
+- [ ] In "Log a call", pick "Customer not ready, will call us back". A
+      required Callback date field shows with quick picks "In 3 days",
+      "In 1 week", "In 2 weeks", "In 30 days" and a date input for a
+      custom day. Save is blocked until a date is picked.
+- [ ] A past date or a date more than 90 days out is rejected with an
+      error (also enforced server-side).
+- [ ] After saving: the order drops off the pop-up immediately AND
+      stays in My Work > Ready to schedule with an indigo pill
+      "On hold until <day>, customer will call". Hovering the pill
+      shows the logged note. It sorts below the orders without a hold.
+- [ ] The hold is PER ORDER: if the same customer has another ready
+      order, that one still pops up and shows no pill. Only the order
+      you logged the call on is held.
+- [ ] Click "Clear hold" on the held row in My Work -> the pill is
+      gone, the order resurfaces in the pop-up right away (even inside
+      the 48h pause), and the activity feed gains "Cleared the
+      will-call-back hold (was until <day>)" with who did it.
+- [ ] The customer-wide fallback still works: a "No answer" call on
+      one order still marks every ready order for that customer
+      "Reached out" (delivery_contact_hold_days > 0), while a dated
+      "Customer not ready" hold stays on its own order only.
+- [ ] Wait past the hold date (or set the logged call's callback_after
+      to yesterday in SQL) -> the order reappears in the pop-up and in
+      My Work without any hold pill. No cron job involved.
 
 ## E. Timing and stacking
 

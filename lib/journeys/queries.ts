@@ -1777,6 +1777,11 @@ export type ReadyJourney = {
   last_contact?: import("@/lib/delivery/contacts").DeliveryContactLastContact | null;
   held?: boolean;
   hold_until?: string | null;
+  // m200: the hold-setting contact's summary, shown on the held pill's
+  // hover in My Work. order_held = the per-order 'not_ready' hold (as
+  // opposed to the customer-wide fallback), used for pill wording.
+  hold_note?: string | null;
+  order_held?: boolean;
   callback_due?: boolean;
   bad_number?: boolean;
 };

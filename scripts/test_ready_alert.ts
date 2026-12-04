@@ -20,6 +20,15 @@ import {
   type ReadyAlertState,
   type ReadyAlertSuppression,
 } from "../lib/delivery/readyAlert";
+import {
+  CALLBACK_PRESETS,
+  CONTACT_OUTCOMES,
+  CONTACT_OUTCOME_LABELS,
+  callbackPresetDate,
+  holdTagOutcome,
+  pastOutcomePhrase,
+  readyHoldTag,
+} from "../lib/delivery/contacts";
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = "") {
@@ -158,6 +167,55 @@ check(
   "support line names the store",
   readyAlertSupport("Main Street") === "From Main Street." &&
     readyAlertSupport(null) === "From your store."
+);
+
+// ---- m200: callback presets + hold tag + hold_cleared display ----
+check(
+  "callback presets land on the right dates",
+  callbackPresetDate(3, "2026-12-02") === "2026-12-05" &&
+    callbackPresetDate(7, "2026-12-02") === "2026-12-09" &&
+    callbackPresetDate(14, "2026-12-02") === "2026-12-16" &&
+    callbackPresetDate(30, "2026-12-02") === "2027-01-01" &&
+    callbackPresetDate(3, "2026-12-30") === "2027-01-02"
+);
+check(
+  "callback preset labels are the four quick picks",
+  CALLBACK_PRESETS.map((p) => p.days).join(",") === "3,7,14,30" &&
+    CALLBACK_PRESETS.map((p) => p.label).join(",") ===
+      "In 3 days,In 1 week,In 2 weeks,In 30 days"
+);
+check(
+  "will-call-back outcomes read as a hold tag",
+  readyHoldTag("not_ready", "Dec 18") ===
+    "On hold until Dec 18, customer will call" &&
+    readyHoldTag("will_call_back", "Dec 18") ===
+      "On hold until Dec 18, customer will call" &&
+    readyHoldTag("not_ready", "") === "On hold, customer will call"
+);
+check(
+  "other outcomes keep the reached-out tag",
+  readyHoldTag("voicemail", "Dec 18") === "Reached out, check back Dec 18" &&
+    readyHoldTag("no_answer", "") === "Reached out" &&
+    readyHoldTag(null, "Dec 18") === "Reached out, check back Dec 18"
+);
+check(
+  "hold_cleared displays as bookkeeping, not a call outcome",
+  CONTACT_OUTCOME_LABELS["hold_cleared"] === "Hold cleared" &&
+    pastOutcomePhrase("hold_cleared") === "cleared the will-call-back hold" &&
+    !CONTACT_OUTCOMES.some((o) => (o.value as string) === "hold_cleared")
+);
+check(
+  "not_ready label matches the will-call-back wording",
+  CONTACT_OUTCOMES.find((o) => o.value === "not_ready")?.label ===
+    "Customer not ready, will call us back"
+);
+check(
+  "holdTagOutcome prefers the order hold over the customer-key contact",
+  holdTagOutcome(true, "voicemail") === "not_ready" &&
+    holdTagOutcome(false, "voicemail") === "voicemail" &&
+    holdTagOutcome(undefined, null) === null &&
+    readyHoldTag(holdTagOutcome(true, "voicemail"), "Dec 18") ===
+      "On hold until Dec 18, customer will call"
 );
 
 console.log(failures === 0 ? "ALL PASS" : `${failures} FAILURES`);

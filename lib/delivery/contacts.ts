@@ -23,12 +23,16 @@ export const CONTACT_OUTCOMES: { value: ContactOutcome; label: string }[] = [
   { value: "no_answer", label: "No answer" },
   { value: "texted", label: "Texted" },
   { value: "will_call_back", label: "Customer will call back" },
-  { value: "not_ready", label: "Not ready yet" },
+  { value: "not_ready", label: "Customer not ready, will call us back" },
   { value: "wrong_number", label: "Wrong number" },
 ];
 
-export const CONTACT_OUTCOME_LABELS: Record<string, string> =
-  Object.fromEntries(CONTACT_OUTCOMES.map((o) => [o.value, o.label]));
+export const CONTACT_OUTCOME_LABELS: Record<string, string> = {
+  ...Object.fromEntries(CONTACT_OUTCOMES.map((o) => [o.value, o.label])),
+  // Not a picker option - clear_ready_hold writes it as the activity
+  // entry when staff lift a will-call-back hold (m200).
+  hold_cleared: "Hold cleared",
+};
 
 // Outcomes that put the customer on "Waiting on customer" hold. The
 // callback date field shows for exactly these. m135: 'spoke' joined the
@@ -112,7 +116,23 @@ export async function logDeliveryContact(input: {
   );
   if (error) throw new Error(error.message);
   // A logged scheduling call drops the order off the ready-to-schedule
-  // pop-up (the 24-hour call exclusion) - re-check immediately.
+  // pop-up (the 48-hour call pause, or the hold when a callback date
+  // was set) - re-check immediately.
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(READY_TO_SCHEDULE_CHANGED_EVENT));
+  }
+  return data as string;
+}
+
+/** Lift the "customer will call back" hold on a ready order. Writes a
+ *  hold_cleared activity entry server-side and resurfaces the order in
+ *  the ready pop-up immediately. */
+export async function clearReadyHold(journeyId: string): Promise<string> {
+  const supabase = createClient();
+  const { data, error } = await (supabase as any).rpc("clear_ready_hold", {
+    p_journey_id: journeyId,
+  });
+  if (error) throw new Error(error.message);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(READY_TO_SCHEDULE_CHANGED_EVENT));
   }
@@ -254,6 +274,8 @@ export function pastOutcomePhrase(outcome: string | null): string {
       return "customer not ready yet";
     case "wrong_number":
       return "wrong number";
+    case "hold_cleared":
+      return "cleared the will-call-back hold";
     default:
       return "made contact";
   }
@@ -322,6 +344,46 @@ export function addDaysToISODate(iso: string, days: number): string {
   d.setDate(d.getDate() + days);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+// Quick picks for the callback date field in DeliveryContactModal.
+// "Custom" is the plain date input next to these chips.
+export const CALLBACK_PRESETS: { days: number; label: string }[] = [
+  { days: 3, label: "In 3 days" },
+  { days: 7, label: "In 1 week" },
+  { days: 14, label: "In 2 weeks" },
+  { days: 30, label: "In 30 days" },
+];
+
+export function callbackPresetDate(days: number, todayISO: string): string {
+  return addDaysToISODate(todayISO, days);
+}
+
+/** Which outcome drives a held row's pill text. An order-level
+ *  'not_ready' hold reads "customer will call" regardless of what the
+ *  customer-key last contact was; fallback holds keep their outcome. */
+export function holdTagOutcome(
+  orderHeld: boolean | undefined,
+  contactOutcome: string | null | undefined
+): string | null {
+  return orderHeld ? "not_ready" : contactOutcome ?? null;
+}
+
+/** Pill text for a held ready row in My Work. "Customer will call back"
+ *  outcomes read as a hold; everything else reads as "we owe them".
+ *  holdUntilLabel is holdUntilDayLabel(r.hold_until) or "". */
+export function readyHoldTag(
+  contactOutcome: string | null | undefined,
+  holdUntilLabel: string
+): string {
+  if (contactOutcome === "not_ready" || contactOutcome === "will_call_back") {
+    return holdUntilLabel
+      ? `On hold until ${holdUntilLabel}, customer will call`
+      : "On hold, customer will call";
+  }
+  return holdUntilLabel
+    ? `Reached out, check back ${holdUntilLabel}`
+    : "Reached out";
 }
 
 export { localTodayISO };

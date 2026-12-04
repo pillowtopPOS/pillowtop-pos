@@ -1,11 +1,23 @@
 -- Ready-to-schedule alert check. This is not a migration.
 --
--- Run in a Postgres harness AFTER installing migrations through 199.
+-- Run in a Postgres harness AFTER installing migrations through 200.
 -- It creates throwaway companies, stores, auth.users, employees,
 -- journeys, lines and interactions inside a transaction, asserts the
--- RPC's eligibility, store scope, ready definition, call exclusion,
--- cap and company isolation, and rolls back. Every assertion raises
--- on failure; completing the DO block means everything passed.
+-- RPC's eligibility, store scope, ready definition, 48h call pause,
+-- will-call-back hold, cap and company isolation, and rolls back.
+-- Every assertion raises on failure; completing the DO block means
+-- everything passed.
+--
+-- The test company sets delivery_contact_hold_days = 0 so the no-date
+-- fallback hold window never fires: the dated 'not_ready' order holds
+-- below are the only holds in play, and the 48h pause is tested
+-- cleanly. Section m flips it to 2 to prove the customer-wide
+-- fallback still works.
+--
+-- Scope note (m200 amended): a 'not_ready' hold is PER ORDER - it
+-- hides only the journey it was logged on. The fallback outcomes
+-- (voicemail, no_answer, texted, spoke, will_call_back) still hold
+-- the whole customer key.
 
 begin;
 
@@ -20,12 +32,30 @@ select
   ) as alert_exec_public,
   has_function_privilege(
     'authenticated', 'public.get_ready_to_schedule_alert(uuid)', 'execute'
-  ) as alert_exec_auth;
--- Expected: false, false, true.
+  ) as alert_exec_auth,
+  has_function_privilege(
+    'anon', 'public.clear_ready_hold(uuid)', 'execute'
+  ) as clear_exec_anon,
+  has_function_privilege(
+    'public', 'public.clear_ready_hold(uuid)', 'execute'
+  ) as clear_exec_public,
+  has_function_privilege(
+    'authenticated', 'public.clear_ready_hold(uuid)', 'execute'
+  ) as clear_exec_auth,
+  has_function_privilege(
+    'anon', 'public.ready_order_hold(uuid)', 'execute'
+  ) as orderhold_exec_anon,
+  has_function_privilege(
+    'public', 'public.ready_order_hold(uuid)', 'execute'
+  ) as orderhold_exec_public,
+  has_function_privilege(
+    'authenticated', 'public.ready_order_hold(uuid)', 'execute'
+  ) as orderhold_exec_auth;
+-- Expected: false, false, true, false, false, true, false, false, true.
 
 -- ---- fixtures ----
-insert into public.companies (name, business_timezone)
-values ('__rts_test__', 'America/Denver'), ('__rts_other__', 'America/Denver');
+insert into public.companies (name, business_timezone, delivery_contact_hold_days)
+values ('__rts_test__', 'America/Denver', 0), ('__rts_other__', 'America/Denver', 2);
 
 insert into public.customers (
   first_name, last_name, phone, email,
@@ -45,12 +75,19 @@ declare
   v_other_user uuid;
   v_cust uuid;
   v_other_cust uuid;
+  v_hold_cust uuid;
   v_product uuid;
   v_res jsonb;
+  v_ready jsonb;
   v_err text;
   v_ids uuid[] := '{}';
   v_i int;
   v_j uuid;
+  v_j9 uuid;
+  v_j10 uuid;
+  v_contact uuid;
+  v_clear uuid;
+  v_owner_emp uuid;
 begin
   select id into v_company from public.companies where name = '__rts_test__';
   select id into v_other from public.companies where name = '__rts_other__';
@@ -117,6 +154,13 @@ begin
   update public.sleep_journeys
   set current_state = 'Ready to Schedule'::public.journey_state
   where id in (v_ids[1], v_ids[2], v_ids[4], v_ids[5], v_ids[6], v_ids[7], v_ids[8]);
+  -- The journeys the assertions look for in 'items' get a backdated
+  -- ready stamp: everything else lands ready_since = now() and ties
+  -- at the 50-item cap, where membership is arbitrary.
+  update public.sleep_journeys
+  set ready_after_wait_at = now() - interval '2 days',
+      updated_at = now() - interval '2 days'
+  where id in (v_ids[1], v_ids[5], v_ids[6]);
   set local session_replication_role = origin;
 
   -- Verify the forced states stuck before asserting anything on them.
@@ -133,11 +177,15 @@ begin
     journey_id, customer_id, company_id, interaction_type, channel,
     direction, summary, purpose, contact_outcome, occurred_at
   ) values
+    -- j4: inside the 48h pause -> excluded.
     (v_ids[4], v_cust, v_company, 'called_customer', 'phone_outbound',
-     'outbound', 'tried now', 'SCHEDULING', 'no_answer', now()),
+     'outbound', 'tried 47 hours ago', 'SCHEDULING', 'no_answer',
+     now() - interval '47 hours'),
+    -- j5: outside the 48h pause -> shows (the release-at-49h case).
     (v_ids[5], v_cust, v_company, 'called_customer', 'phone_outbound',
-     'outbound', 'tried a day ago', 'SCHEDULING', 'voicemail',
-     now() - interval '25 hours'),
+     'outbound', 'tried 49 hours ago', 'SCHEDULING', 'voicemail',
+     now() - interval '49 hours'),
+    -- j6: a non-SCHEDULING call does not exclude the order.
     (v_ids[6], v_cust, v_company, 'called_customer', 'phone_outbound',
      'outbound', 'non-scheduling call', 'GENERAL', null, now());
 
@@ -174,9 +222,10 @@ begin
      or v_res ->> 'store_name' is distinct from '__rts_store__' then
     raise exception 'a: eligibility or store resolution wrong: %', v_res;
   end if;
-  -- Only j1, j5, j6 qualify: j2 pickup, j3 not ready, j4 recent
-  -- SCHEDULING call, j7 all-pickup lines, j8 cancelled. j6's
-  -- non-SCHEDULING call does not exclude the order.
+  -- Only j1, j5, j6 qualify: j2 pickup, j3 not ready, j4 inside the
+  -- 48h pause, j7 all-pickup lines, j8 cancelled. j5's call is 49h
+  -- old, past the pause. j6's non-SCHEDULING call does not exclude
+  -- the order.
   if (v_res ->> 'count')::int <> 3 then
     raise exception 'a: expected count 3, got %', v_res;
   end if;
@@ -268,6 +317,294 @@ begin
   if jsonb_array_length(v_res -> 'items') <> 50 then
     raise exception 'e: items must cap at 50: %',
       jsonb_array_length(v_res -> 'items');
+  end if;
+
+  -- ---- f. hold fixtures: j9 for the second customer (its hold cannot
+  --        leak onto v_cust journeys either way), and j10 as j1's
+  --        same-customer sibling for the per-order hold case. Both
+  --        get backdated ready stamps so they sort inside the 50-item
+  --        cap and 'in items' assertions are reliable. ----
+  insert into public.customers (
+    first_name, last_name, phone, email,
+    street_address, city, state, zip_code
+  ) values ('RTS', 'Hold', '3', 'rts3@example.com',
+            '3 Co St', 'Denver', 'CO', '80202')
+  returning id into v_hold_cust;
+
+  insert into public.sleep_journeys (
+    customer_id, store_id, fulfillment_type
+  ) values (v_hold_cust, v_store, 'delivery')
+  returning id into v_j9;
+  insert into public.journey_line_items (
+    journey_id, product_id, item_name, quantity, unit_price
+  ) values (v_j9, v_product, 'Goods', 1, 75.00);
+  insert into public.sleep_journeys (
+    customer_id, store_id, fulfillment_type
+  ) values (v_cust, v_store, 'delivery')
+  returning id into v_j10;
+  insert into public.journey_line_items (
+    journey_id, product_id, item_name, quantity, unit_price
+  ) values (v_j10, v_product, 'Goods', 1, 45.00);
+  set local session_replication_role = replica;
+  update public.sleep_journeys
+  set current_state = 'Ready to Schedule'::public.journey_state,
+      ready_after_wait_at = now() - interval '2 days',
+      updated_at = now() - interval '2 days'
+  where id in (v_j9, v_j10);
+  set local session_replication_role = origin;
+  if (select count(*) from public.sleep_journeys
+      where id in (v_j9, v_j10)
+        and current_state = 'Ready to Schedule'::public.journey_state
+     ) <> 2 then
+    raise exception 'f: j9/j10 states did not stick';
+  end if;
+  select id into v_owner_emp
+  from public.employees where auth_user_id = v_owner;
+
+  -- ---- g. the return date is validated on the server ----
+  begin
+    perform public.log_delivery_contact(
+      v_j9, 'SCHEDULING', 'not_ready', null,
+      public.delivery_company_today() - 1);
+    raise exception 'g: past callback date must raise';
+  exception
+    when others then
+      v_err := sqlerrm;
+  end;
+  if v_err not like '%callback date must be today or later%' then
+    raise exception 'g: wrong error for past date: %', v_err;
+  end if;
+  begin
+    perform public.log_delivery_contact(
+      v_j9, 'SCHEDULING', 'not_ready', null,
+      public.delivery_company_today() + 91);
+    raise exception 'g: 91-day callback date must raise';
+  exception
+    when others then
+      v_err := sqlerrm;
+  end;
+  if v_err not like '%callback date must be within 90 days%' then
+    raise exception 'g: wrong error for 91-day date: %', v_err;
+  end if;
+  begin
+    perform public.log_delivery_contact(
+      v_j9, 'SCHEDULING', 'not_ready', null, null);
+    raise exception 'g: missing callback date must raise';
+  exception
+    when others then
+      v_err := sqlerrm;
+  end;
+  if v_err not like '%callback date is required%' then
+    raise exception 'g: wrong error for missing date: %', v_err;
+  end if;
+
+  -- ---- h. an active hold hides the order; other orders unaffected ----
+  v_contact := public.log_delivery_contact(
+    v_j9, 'SCHEDULING', 'not_ready',
+    'waiting on bedroom furniture',
+    public.delivery_company_today() + 10);
+  -- Backdate past the 48h pause so the ONLY reason it is hidden is the
+  -- hold.
+  update public.journey_interactions
+  set occurred_at = now() - interval '49 hours',
+      recorded_at = now() - interval '49 hours'
+  where id = v_contact;
+  v_res := public.get_ready_to_schedule_alert(null);
+  if exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j9::text
+  ) or (v_res ->> 'count')::int <> 59 then
+    raise exception 'h: held order must be hidden: %', v_res;
+  end if;
+  if not exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_ids[1]::text
+  ) or not exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j10::text
+  ) then
+    raise exception 'h: a hold must not hide other orders';
+  end if;
+
+  -- ---- i. the date passes and the order comes back on its own ----
+  update public.journey_interactions
+  set callback_after = public.delivery_company_today() - 1
+  where id = v_contact;
+  v_res := public.get_ready_to_schedule_alert(null);
+  if not exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j9::text
+  ) or (v_res ->> 'count')::int <> 60 then
+    raise exception 'i: expired hold must release the order';
+  end if;
+
+  -- ---- j. re-hold inside the pause window, then clear ----
+  update public.journey_interactions
+  set callback_after = public.delivery_company_today() + 10,
+      occurred_at = now() - interval '47 hours',
+      recorded_at = now() - interval '47 hours'
+  where id = v_contact;
+  v_res := public.get_ready_to_schedule_alert(null);
+  if exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j9::text
+  ) then
+    raise exception 'j: re-held order must be hidden';
+  end if;
+  v_clear := public.clear_ready_hold(v_j9);
+  if not exists (
+    select 1 from public.journey_interactions
+    where id = v_clear
+      and purpose = 'SCHEDULING'
+      and contact_outcome = 'hold_cleared'
+      and created_by_employee_id = v_owner_emp
+      and company_id = v_company
+  ) then
+    raise exception 'j: clear must write the hold_cleared activity entry';
+  end if;
+  v_res := public.get_ready_to_schedule_alert(null);
+  if not exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j9::text
+  ) then
+    raise exception 'j: clearing the hold must resurface the order even inside the pause';
+  end if;
+  if coalesce((public.ready_order_hold(v_j9) ->> 'held')::boolean, true)
+     or coalesce((public.delivery_contact_key_state(
+      v_company, v_hold_cust, '3', v_j9) ->> 'held')::boolean, true) then
+    raise exception 'j: both hold checks must report held=false after the clear';
+  end if;
+
+  -- ---- k. held orders stay in My Work, tagged, sorted last ----
+  -- now() is one value for the whole transaction: the hold_cleared row
+  -- above and the not_ready row below would tie on occurred_at AND
+  -- recorded_at, making "latest wins" coin-flip. Back-date the clear
+  -- so the new contact is strictly the latest.
+  update public.journey_interactions
+  set occurred_at = now() - interval '1 minute',
+      recorded_at = now() - interval '1 minute'
+  where id = v_clear;
+  v_contact := public.log_delivery_contact(
+    v_j9, 'SCHEDULING', 'not_ready',
+    'waiting on bedroom furniture',
+    public.delivery_company_today() + 10);
+  v_ready := public.list_ready_journeys(true);
+  if not exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_j9
+      and (e ->> 'held')::boolean
+      and e ->> 'hold_until' is not null
+      and e ->> 'hold_note' is not null
+  ) then
+    raise exception 'k: held order must stay listed in My Work with tag data: %', v_ready;
+  end if;
+  if (select o from jsonb_array_elements(v_ready) with ordinality t(e, o)
+      where (e ->> 'journey_id')::uuid = v_j9)
+     <= (select o from jsonb_array_elements(v_ready) with ordinality t(e, o)
+         where (e ->> 'journey_id')::uuid = v_ids[1]) then
+    raise exception 'k: held orders must sort below active ones';
+  end if;
+
+  -- ---- l. PER ORDER: a hold on one of a customer's orders leaves the
+  --        sibling alone ----
+  -- Same customer as j1 (v_cust). The not_ready call is backdated past
+  -- the 48h pause so the order is hidden by the hold alone.
+  v_contact := public.log_delivery_contact(
+    v_j10, 'SCHEDULING', 'not_ready',
+    'will call when the room is painted',
+    public.delivery_company_today() + 5);
+  update public.journey_interactions
+  set occurred_at = now() - interval '49 hours',
+      recorded_at = now() - interval '49 hours'
+  where id = v_contact;
+  v_res := public.get_ready_to_schedule_alert(null);
+  if exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j10::text
+  ) or (v_res ->> 'count')::int <> 58 then
+    raise exception 'l: order-held sibling must be hidden: %', v_res;
+  end if;
+  if not exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_ids[1]::text
+  ) then
+    raise exception 'l: per-order hold must NOT hide the same-customer sibling';
+  end if;
+  v_ready := public.list_ready_journeys(true);
+  if not exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_j10
+      and (e ->> 'held')::boolean
+      and (e ->> 'order_held')::boolean
+  ) or exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_ids[1]
+      and ((e ->> 'held')::boolean or (e ->> 'order_held')::boolean)
+  ) then
+    raise exception 'l: My Work must hold j10 only, not the j1 sibling';
+  end if;
+  v_clear := public.clear_ready_hold(v_j10);
+  v_res := public.get_ready_to_schedule_alert(null);
+  if not exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j10::text
+  ) then
+    raise exception 'l: clearing the sibling hold must resurface it';
+  end if;
+
+  -- ---- m. fallback holds stay customer-wide (hold_days = 2) ----
+  -- Same-transaction timestamps tie again: the clear above and the
+  -- no_answer below would both be 'now()'. Back-date the clear.
+  update public.journey_interactions
+  set occurred_at = now() - interval '1 minute',
+      recorded_at = now() - interval '1 minute'
+  where id = v_clear;
+  update public.companies set delivery_contact_hold_days = 2
+  where id = v_company;
+  insert into public.journey_interactions (
+    journey_id, customer_id, company_id, interaction_type, channel,
+    direction, summary, purpose, contact_outcome, occurred_at
+  ) values (
+    v_j10, v_cust, v_company, 'called_customer', 'phone_outbound',
+    'outbound', 'no answer, backdated two days', 'SCHEDULING',
+    'no_answer', now());
+  v_ready := public.list_ready_journeys(true);
+  if not exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_j10
+      and (e ->> 'held')::boolean
+      and not (e ->> 'order_held')::boolean
+  ) or not exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_ids[1]
+      and (e ->> 'held')::boolean
+  ) then
+    raise exception 'm: a fallback hold must still cover the whole customer key';
+  end if;
+  v_res := public.get_ready_to_schedule_alert(null);
+  if exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_ids[1]::text
+  ) or exists (
+    select 1 from jsonb_array_elements(v_res -> 'items') i
+    where i ->> 'journey_id' = v_j10::text
+  ) then
+    raise exception 'm: the fallback hold must hide every order in the key: %', v_res;
+  end if;
+  -- Restore the no-fallback fixture and confirm both are released.
+  update public.companies set delivery_contact_hold_days = 0
+  where id = v_company;
+  v_ready := public.list_ready_journeys(true);
+  if exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_ids[1]
+      and (e ->> 'held')::boolean
+  ) or exists (
+    select 1 from jsonb_array_elements(v_ready) e
+    where (e ->> 'journey_id')::uuid = v_j10
+      and (e ->> 'held')::boolean
+  ) then
+    raise exception 'm: releasing the fallback must free the whole key';
   end if;
 end;
 $$;

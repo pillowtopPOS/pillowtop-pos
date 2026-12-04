@@ -28,8 +28,11 @@ import {
   useOverdueFulfillments,
 } from "@/lib/pickup/useOverdueFulfillments";
 import {
+  clearReadyHold,
+  holdTagOutcome,
   holdUntilDayLabel,
   myWorkContactLine,
+  readyHoldTag,
 } from "@/lib/delivery/contacts";
 
 // "Mon Nov 24" - date-only values parse as local midnight so the day
@@ -274,12 +277,18 @@ export default function MyWorkPage() {
                       {r.held && (
                         <span
                           data-testid={`my-work-pill-held-${r.journey_id}`}
+                          title={r.hold_note ?? undefined}
                           className="ml-2 inline-block max-w-full whitespace-normal break-words rounded-full border border-indigo-300 bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-900"
                         >
-                          Reached out
-                          {r.hold_until && holdUntilDayLabel(r.hold_until)
-                            ? `, check back ${holdUntilDayLabel(r.hold_until)}`
-                            : ""}
+                          {readyHoldTag(
+                            holdTagOutcome(
+                              r.order_held,
+                              r.last_contact?.contact_outcome
+                            ),
+                            r.hold_until
+                              ? holdUntilDayLabel(r.hold_until)
+                              : ""
+                          )}
                         </span>
                       )}
                       {r.journey_number && (
@@ -385,6 +394,26 @@ export default function MyWorkPage() {
                     >
                       Customer Contacted
                     </button>
+                    {r.held && (
+                      <button
+                        type="button"
+                        data-testid={`my-work-clear-hold-${r.journey_id}`}
+                        onClick={async () => {
+                          try {
+                            setPageError(null);
+                            await clearReadyHold(r.journey_id);
+                            load(undefined, true);
+                          } catch (e: any) {
+                            setPageError(
+                              e.message ?? "Failed to clear the hold"
+                            );
+                          }
+                        }}
+                        className="min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Clear hold
+                      </button>
+                    )}
                     <Link
                       href={`/board?journey=${r.journey_id}&book=1`}
                       className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
