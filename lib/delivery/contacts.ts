@@ -330,12 +330,97 @@ export function contactDisplayNote(note: string | null): string | null {
   return cleaned || null;
 }
 
-/** "Waiting on customer until Fri" day label from an ISO timestamp. */
-export function holdUntilDayLabel(iso: string | null): string {
+// YYYY-MM-DD of an instant in an IANA timezone. Invalid or missing
+// timeZone falls back to the browser's own zone (Intl does that itself
+// when timeZone is undefined).
+export function zonedDateISO(d: Date, timeZone?: string | null): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timeZone ?? undefined,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(d);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+    return `${get("year")}-${get("month")}-${get("day")}`;
+  } catch {
+    if (timeZone) return zonedDateISO(d, null);
+    return "";
+  }
+}
+
+/** "Fri" / "Fri Dec 11" day label for a hold's target day. Within 6
+ *  days of today the weekday alone is enough; further out the month
+ *  and day join it so "next week" and "next month" never read the
+ *  same. Counts in the company business timezone (pass it in - the
+ *  server computes hold_until in it), never the browser's. */
+export function holdUntilDayLabel(
+  iso: string | null,
+  timeZone?: string | null,
+  todayISO?: string
+): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return WEEKDAY_SHORT[d.getDay()];
+  const targetISO = zonedDateISO(d, timeZone);
+  const today = todayISO ?? zonedDateISO(new Date(), timeZone);
+  // Noon UTC on a YYYY-MM-DD is the same calendar day in every timezone,
+  // so UTC getters are safe for weekday and arithmetic.
+  const target = new Date(`${targetISO}T12:00:00Z`);
+  const now = new Date(`${today}T12:00:00Z`);
+  if (Number.isNaN(target.getTime()) || Number.isNaN(now.getTime())) {
+    return "";
+  }
+  const weekday = WEEKDAY_SHORT[target.getUTCDay()];
+  const diffDays = Math.round((target.getTime() - now.getTime()) / 86400000);
+  if (diffDays > 6) {
+    return `${weekday} ${MONTH_SHORT[target.getUTCMonth()]} ${target.getUTCDate()}`;
+  }
+  return weekday;
+}
+
+// The company business timezone, cached like the hold-days setting.
+// The server computes hold_until in companies.business_timezone, so
+// the pill must count days in the same zone. Null means the browser
+// zone fallback inside holdUntilDayLabel.
+let companyTzCache: Promise<string | null> | null = null;
+export function getCompanyTimezoneCached(): Promise<string | null> {
+  if (!companyTzCache) {
+    companyTzCache = (async () => {
+      const supabase = createClient();
+      const { data: emp } = await supabase
+        .from("employees")
+        .select("home_store_id")
+        .eq("auth_user_id", (await supabase.auth.getUser()).data.user?.id ?? "")
+        .eq("is_active", true)
+        .maybeSingle();
+      const storeId = (emp as { home_store_id?: string } | null)?.home_store_id;
+      if (!storeId) return null;
+      const { data: store } = await supabase
+        .from("stores")
+        .select("company_id")
+        .eq("id", storeId)
+        .maybeSingle();
+      const companyId = (store as { company_id?: string } | null)?.company_id;
+      if (!companyId) return null;
+      const { data: company } = await supabase
+        .from("companies")
+        .select("business_timezone")
+        .eq("id", companyId)
+        .maybeSingle();
+      return (company as { business_timezone?: string | null } | null)
+        ?.business_timezone ?? null;
+    })()
+      .then((tz) => {
+        if (tz === null) companyTzCache = null;
+        return tz;
+      })
+      .catch(() => {
+        companyTzCache = null;
+        return null;
+      });
+  }
+  return companyTzCache;
 }
 
 // Date helpers for the callback field (browser local, YYYY-MM-DD).

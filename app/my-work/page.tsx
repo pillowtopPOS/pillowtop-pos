@@ -29,6 +29,7 @@ import {
 } from "@/lib/pickup/useOverdueFulfillments";
 import {
   clearReadyHold,
+  getCompanyTimezoneCached,
   holdTagOutcome,
   holdUntilDayLabel,
   myWorkContactLine,
@@ -55,6 +56,9 @@ export default function MyWorkPage() {
   const loadRef = useRef<(allStores?: boolean, quiet?: boolean) => Promise<void>>(async () => {});
 
   const [pageError, setPageError] = useState<string | null>(null);
+  // Company business timezone for the hold pill's day count; null
+  // falls back to the browser zone inside holdUntilDayLabel.
+  const [companyTz, setCompanyTz] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const callCount = useConfirmationCallCount();
   // Independent of the call-list gate: the overdue nag shows all day to
@@ -93,6 +97,9 @@ export default function MyWorkPage() {
         // storage unavailable — keep the default
       }
       setShowAllStores(allStores);
+      getCompanyTimezoneCached().then((tz) => {
+        if (tz) setCompanyTz(tz);
+      });
       load(allStores);
     });
   }, [router]);
@@ -286,7 +293,7 @@ export default function MyWorkPage() {
                               r.last_contact?.contact_outcome
                             ),
                             r.hold_until
-                              ? holdUntilDayLabel(r.hold_until)
+                              ? holdUntilDayLabel(r.hold_until, companyTz)
                               : ""
                           )}
                         </span>

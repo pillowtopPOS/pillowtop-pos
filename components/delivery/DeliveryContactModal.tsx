@@ -78,16 +78,13 @@ export default function DeliveryContactModal({
       setDatePrefilled(false);
       return;
     }
-    // Prefill: today + hold days when holds are on; for "not ready yet"
-    // with holds off, tomorrow is the sensible nudge.
+    // Prefill: today + hold days when holds are on. "Customer not
+    // ready" never prefills: the date is the customer's own ask, so the
+    // picker starts empty and Save waits for a real choice.
     const today = localTodayISO();
     const days = holdDays ?? 0;
     const next =
-      days > 0
-        ? addDaysToISODate(today, days)
-        : o === "not_ready"
-        ? addDaysToISODate(today, 1)
-        : "";
+      o === "not_ready" ? "" : days > 0 ? addDaysToISODate(today, days) : "";
     setCallbackAfter(next);
     setDatePrefilled(next !== "");
   }
@@ -145,9 +142,10 @@ export default function DeliveryContactModal({
   return (
     <Modal onClose={onClose} saving={saving}>
       <div
-        className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-5 shadow-lg"
+        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-md flex-col rounded-lg border border-slate-200 bg-white shadow-lg"
         data-testid="contact-modal"
       >
+        <div className="shrink-0 px-5 pt-5">
         <h2 className="text-lg font-semibold text-slate-900">
           Log a call
         </h2>
@@ -163,6 +161,9 @@ export default function DeliveryContactModal({
           </p>
         )}
 
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-1">
         {banner && (
           <p
             className="mt-3 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900"
@@ -224,7 +225,7 @@ export default function DeliveryContactModal({
               {datePrefilled
                 ? "Reach out again on"
                 : callbackRequired
-                  ? "Callback date (required)"
+                  ? "Customer will call back by (required)"
                   : "Callback date (optional)"}
             </label>
             <div className="mt-1 flex flex-wrap gap-1.5">
@@ -233,9 +234,10 @@ export default function DeliveryContactModal({
                   key={p.days}
                   type="button"
                   data-testid={`contact-callback-preset-${p.days}`}
-                  onClick={() =>
-                    setCallbackAfter(callbackPresetDate(p.days, localTodayISO()))
-                  }
+                  onClick={() => {
+                    setError(null);
+                    setCallbackAfter(callbackPresetDate(p.days, localTodayISO()));
+                  }}
                   className="min-h-[36px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   {p.label}
@@ -248,7 +250,10 @@ export default function DeliveryContactModal({
               type="date"
               min={localTodayISO()}
               value={callbackAfter}
-              onChange={(e) => setCallbackAfter(e.target.value)}
+              onChange={(e) => {
+                setError(null);
+                setCallbackAfter(e.target.value);
+              }}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
             />
             {datePrefilled && (
@@ -265,6 +270,9 @@ export default function DeliveryContactModal({
           </div>
         )}
 
+        </div>
+
+        <div className="shrink-0 px-5 pb-5">
         {error && (
           <p
             className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
@@ -293,6 +301,7 @@ export default function DeliveryContactModal({
           >
             {saving ? "Saving…" : "Save contact"}
           </button>
+        </div>
         </div>
       </div>
     </Modal>

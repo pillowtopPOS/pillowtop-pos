@@ -55,15 +55,23 @@ Two logins in two browsers (or one browser + one incognito window):
 ## G. "Customer not ready, will call us back" hold (m200)
 
 - [ ] In "Log a call", pick "Customer not ready, will call us back". A
-      required Callback date field shows with quick picks "In 3 days",
-      "In 1 week", "In 2 weeks", "In 30 days" and a date input for a
-      custom day. Save is blocked until a date is picked.
+      required date field shows, labeled "Customer will call back by
+      (required)", EMPTY to start - no pre-filled date. Quick picks
+      "In 3 days", "In 1 week", "In 2 weeks", "In 30 days" sit above a
+      date input for a custom day. Save stays disabled until a chip or
+      a date is chosen; the amber "Pick the day the customer asked us
+      to call back." line shows while it is empty.
 - [ ] A past date or a date more than 90 days out is rejected with an
       error (also enforced server-side).
 - [ ] After saving: the order drops off the pop-up immediately AND
       stays in My Work > Ready to schedule with an indigo pill
       "On hold until <day>, customer will call". Hovering the pill
       shows the logged note. It sorts below the orders without a hold.
+- [ ] Pill day format: a hold within 6 days reads with the weekday
+      only ("On hold until Fri, customer will call"); more than 6 days
+      out it reads weekday plus month and day ("On hold until Fri
+      Dec 11, customer will call"). The count uses the company
+      business timezone, so it matches the server even in the evening.
 - [ ] The hold is PER ORDER: if the same customer has another ready
       order, that one still pops up and shows no pill. Only the order
       you logged the call on is held.
@@ -78,6 +86,19 @@ Two logins in two browsers (or one browser + one incognito window):
 - [ ] Wait past the hold date (or set the logged call's callback_after
       to yesterday in SQL) -> the order reappears in the pop-up and in
       My Work without any hold pill. No cron job involved.
+
+## H. Phone width layout (client-only batch)
+
+- [ ] Open "Log a call" on a phone-width window (390x844 or narrower)
+      with the "Heads up: ..." banner showing: the "Log a call" title
+      is fully visible at the top and the Save/Cancel buttons are
+      fully reachable at the bottom without the dialog clipping. The
+      middle scrolls; the title and buttons stay pinned.
+- [ ] Same check with "Customer not ready" chosen (chips + date field
+      + note all visible in the scroll area) and with the on-screen
+      keyboard open on a real phone or tablet.
+- [ ] Type something that produces a save error, then change the date
+      or tap a chip: the error clears right away, not on the next Save.
 
 ## E. Timing and stacking
 

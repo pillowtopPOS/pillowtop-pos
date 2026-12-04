@@ -26,6 +26,7 @@ import {
   CONTACT_OUTCOME_LABELS,
   callbackPresetDate,
   holdTagOutcome,
+  holdUntilDayLabel,
   pastOutcomePhrase,
   readyHoldTag,
 } from "../lib/delivery/contacts";
@@ -216,6 +217,44 @@ check(
     holdTagOutcome(undefined, null) === null &&
     readyHoldTag(holdTagOutcome(true, "voicemail"), "Dec 18") ===
       "On hold until Dec 18, customer will call"
+);
+
+// ---- hold pill day label: weekday within 6 days, weekday + month/day
+// beyond. Denver midnight instants (MDT = UTC-6 in June, MST = UTC-7
+// in winter), counted in the company timezone, never the browser's.
+const DENVER = "America/Denver";
+check(
+  "hold label today is the weekday only",
+  holdUntilDayLabel("2025-06-10T06:00:00Z", DENVER, "2025-06-10") === "Tue"
+);
+check(
+  "hold label tomorrow is the weekday only",
+  holdUntilDayLabel("2025-06-11T06:00:00Z", DENVER, "2025-06-10") === "Wed"
+);
+check(
+  "hold label 6 days out is still the weekday only",
+  holdUntilDayLabel("2025-06-16T06:00:00Z", DENVER, "2025-06-10") === "Mon"
+);
+check(
+  "hold label 7 days out adds the month and day",
+  holdUntilDayLabel("2025-06-17T06:00:00Z", DENVER, "2025-06-10") ===
+    "Tue Jun 17"
+);
+check(
+  "hold label crossing a month",
+  holdUntilDayLabel("2025-07-05T06:00:00Z", DENVER, "2025-06-28") ===
+    "Sat Jul 5"
+);
+check(
+  "hold label crossing a year",
+  holdUntilDayLabel("2026-01-05T07:00:00Z", DENVER, "2025-12-29") ===
+    "Mon Jan 5"
+);
+check(
+  "hold label counts in the company zone, not UTC",
+  // 11:30 PM UTC is still the 10th in Denver but the 11th in UTC:
+  // the Denver count sees today, a UTC count would see tomorrow.
+  holdUntilDayLabel("2025-06-10T23:30:00Z", DENVER, "2025-06-10") === "Tue"
 );
 
 console.log(failures === 0 ? "ALL PASS" : `${failures} FAILURES`);
