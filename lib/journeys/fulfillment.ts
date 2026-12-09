@@ -97,3 +97,48 @@ export function pickupCollectionLabel(opts: {
   if (names.length === 1) return `Pickup at ${names[0]}`;
   return `Pickup at ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
+
+// One line's effective fulfillment as plain text. Pickup lines name
+// their collection location when the line carries one; a pickup line
+// with no location collects at the order's store and just says "Pickup".
+export function lineFulfillmentText(opts: {
+  fulfillmentTypeOverride?: "delivery" | "pickup" | null;
+  pickupLocationId?: string | null;
+  orderFulfillment: "delivery" | "pickup";
+  storeName: (id: string) => string | null;
+}): string {
+  const effective = effectiveLineFulfillment(
+    opts.fulfillmentTypeOverride ?? null,
+    opts.orderFulfillment
+  );
+  if (effective === "delivery") return "Delivery";
+  if (!opts.pickupLocationId) return "Pickup";
+  const name = opts.storeName(opts.pickupLocationId);
+  return name ? `Pickup at ${name}` : "Pickup";
+}
+
+// Whether an order has a live delivery stop. delivery_stops has no
+// client-readable policy (129); the workspace uses the same proxy as
+// the Fulfillment rail: the journey is Scheduled exactly while a BOOKED
+// stop exists (delivery_scheduled -> Scheduled, delivery_unscheduled ->
+// Ready to Schedule). Staged/on-truck/day-plan stops are all BOOKED.
+export function hasActiveDeliveryStop(journey: {
+  current_state?: string | null;
+}): boolean {
+  return journey.current_state === "Scheduled";
+}
+
+// Who may change a line's fulfillment in Edit order. Exchange-flagged
+// lines are read-only for everyone (RLS-flagged anyway). Reassignment
+// roles (owner/admin/manager) may change a line even under a BOOKED
+// stop; everyone else may only before a stop exists, because the write
+// is legal but leaves the booked stop/route/fee stale.
+export function canEditLineFulfillment(opts: {
+  exchangeFlagged: boolean;
+  canReassign: boolean;
+  hasActiveStop: boolean;
+}): boolean {
+  if (opts.exchangeFlagged) return false;
+  if (opts.canReassign) return true;
+  return !opts.hasActiveStop;
+}

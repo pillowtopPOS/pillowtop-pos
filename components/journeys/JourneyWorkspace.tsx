@@ -10,6 +10,9 @@ import {
   resolveLineItemLocation,
   lineItemFulfillmentPayload,
   pickupCollectionLabel,
+  lineFulfillmentText,
+  hasActiveDeliveryStop,
+  canEditLineFulfillment,
 } from "@/lib/journeys/fulfillment";
 import { formatPhone } from "@/lib/format/phone";
 import {
@@ -1255,6 +1258,12 @@ export default function JourneyWorkspace({
   const [explicitLineChoices, setExplicitLineChoices] = useState<
     Record<string, "delivery" | "pickup">
   >({});
+  // Fulfillment for items added in Edit order. null means "follow the
+  // order's fulfillment type"; the control always shows the effective
+  // choice and only a different choice writes an override.
+  const [addItemFulfillment, setAddItemFulfillment] = useState<
+    "delivery" | "pickup" | null
+  >(null);
   const [lineItemsLoading, setLineItemsLoading] = useState(false);
   // True once the first line-items fetch for this journey has resolved —
   // background refetches (every events change re-runs the fetch) must not
@@ -1617,6 +1626,13 @@ export default function JourneyWorkspace({
     journey.fulfillment_type === "pickup" ||
     !!journey.cancelled_at ||
     !!journey.delivered_at;
+  // A BOOKED delivery stop exists exactly while the journey is Scheduled
+  // (see hasActiveDeliveryStop). Non-reassignment roles can't change
+  // line fulfillment once a stop is booked: the write is legal but
+  // leaves the stop, route and per-stop fee stale.
+  const activeDeliveryStop = hasActiveDeliveryStop(journey);
+  const lineFulfillmentLocked =
+    !canReassign && activeDeliveryStop;
   // Delivery orders require a primary address (m036), so with none on
   // file the chooser's "new" option writes the primary instead of a
   // saved ship-to row.
@@ -2237,13 +2253,29 @@ export default function JourneyWorkspace({
   async function doAddLineItem(selection: ProductSelection, unitPrice: number) {
     setPanelError(null);
     try {
+      // Same contract as New Order: a choice equal to the order's type
+      // writes no override (the line follows the order); a different
+      // choice writes an explicit override. A pickup line gets no
+      // location, so it collects at the order's store until the line's
+      // pickup-location select sets one.
+      const fulfillment = lineItemFulfillmentPayload({
+        explicitChoice: addItemFulfillment ?? journey.fulfillment_type,
+        pickupLocationId: null,
+        orderFulfillment: journey.fulfillment_type,
+      });
       await createJourneyLineItem({
         journey_id: journey.id,
         product_id: selection.productId,
         item_name: selection.productSummary,
         quantity: 1,
         unit_price: unitPrice,
+        fulfillment_type_override: fulfillment.fulfillmentTypeOverride,
+        pickup_location_id: fulfillment.pickupLocationId,
       });
+      // The choice applies to one added item only: a Pickup choice must
+      // not silently carry to the next add. Reset only on success so a
+      // failed add keeps what the user picked.
+      setAddItemFulfillment(null);
       handlePanelRefresh();
     } catch (e: any) {
       setPanelError(e.message ?? "Failed to add item");
@@ -3022,6 +3054,16 @@ export default function JourneyWorkspace({
                           Part of the exchange - change or cancel the exchange instead.
                         </div>
                       )}
+                      <div className="mt-0.5 text-slate-500">
+                        {lineFulfillmentText({
+                          fulfillmentTypeOverride:
+                            item.fulfillment_type_override,
+                          pickupLocationId: item.pickup_location_id,
+                          orderFulfillment: journey.fulfillment_type,
+                          storeName: (id) =>
+                            stores.find((s) => s.id === id)?.name ?? null,
+                        })}
+                      </div>
                       {!(item.exchange_line_role || item.exchange_action_id) && item.product_id && (() => {
                         const bd = lineStockBreakdown(item);
                         if (!bd) {
@@ -3119,14 +3161,20 @@ export default function JourneyWorkspace({
                       )}
                       </div>
                       )}
-                      {!(item.exchange_line_role || item.exchange_action_id) &&
-                        canReassign && (
+                      {!(item.exchange_line_role || item.exchange_action_id) && (
                         <div className="mt-1.5 space-y-1">
                           <select
                             value={
                               explicitLineChoices[item.id] ??
                               item.fulfillment_type_override ??
                               journey.fulfillment_type
+                            }
+                            disabled={
+                              !canEditLineFulfillment({
+                                exchangeFlagged: false,
+                                canReassign,
+                                hasActiveStop: activeDeliveryStop,
+                              })
                             }
                             onChange={(e) => {
                               const choice = e.target.value as "delivery" | "pickup";
@@ -3164,6 +3212,7 @@ export default function JourneyWorkspace({
                               journey.store_id
                             }
                             disabled={
+                              lineFulfillmentLocked ||
                               (explicitLineChoices[item.id] ??
                                 item.fulfillment_type_override ??
                                 journey.fulfillment_type) !== "pickup"
@@ -3193,10 +3242,36 @@ export default function JourneyWorkspace({
                               <option key={s.id} value={s.id}>{s.name}</option>
                             ))}
                           </select>
+                          {lineFulfillmentLocked && (
+                            <p className="text-xs text-slate-500">
+                              Delivery is already scheduled. Ask a manager to
+                              change this.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
                   ))}
+                  <div className="flex items-center gap-2">
+                    <span className="shrink-0 text-xs text-slate-500">
+                      Add items as
+                    </span>
+                    <select
+                      value={addItemFulfillment ?? journey.fulfillment_type}
+                      disabled={lineFulfillmentLocked}
+                      onChange={(e) =>
+                        setAddItemFulfillment(
+                          e.target.value as "delivery" | "pickup"
+                        )
+                      }
+                      className="rounded border border-slate-300 bg-white px-1 py-1 text-xs disabled:text-slate-400"
+                    >
+                      <option value="delivery" disabled={!hasDeliveryAddress}>
+                        Delivery
+                      </option>
+                      <option value="pickup">Pickup</option>
+                    </select>
+                  </div>
                   <ProductPicker storeId={inventoryStoreId} onSelect={addLineItem} />
                 </div>
               )}
