@@ -3349,7 +3349,9 @@ export default function JourneyWorkspace({
                         later update.
                       </p>
                     )}
-                    {effectiveTotal !== null && creditCents > 0 && (
+                    {!journey.cancelled_at &&
+                      effectiveTotal !== null &&
+                      creditCents > 0 && (
                         <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800">
                           The customer has paid ${(creditCents / 100).toFixed(2)}{" "}
                           more than the order total. Refund them in your
@@ -3396,16 +3398,14 @@ export default function JourneyWorkspace({
                         </button>
                       ))}
                     {/* Inform, don't block: a cancelled journey with money
-                        still on it owes the customer a refund. Suppressed
-                        when an existing banner already says so (exchange
-                        refund owed, or paid over the order total). */}
+                        still on it owes the customer a refund. Takes
+                        precedence over the overpayment banner (a
+                        cancelled order's credit is not an overpayment);
+                        suppressed only when the exchange refund banner
+                        already says so. */}
                     {journey.cancelled_at &&
                       paid > 0 &&
-                      exchangeRefundCents <= 0 &&
-                      !(
-                        effectiveTotal !== null &&
-                        Math.round(paid * 100) > Math.round(effectiveTotal * 100)
-                      ) && (
+                      exchangeRefundCents <= 0 && (
                         <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800">
                           The customer paid ${paid.toFixed(2)} on this
                           cancelled order. Refund them in your payment

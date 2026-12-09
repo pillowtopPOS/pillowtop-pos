@@ -169,9 +169,12 @@ export function findReturnCapsEntry(
 // What the shared refund dialog needs for an UNLINKED refund, mapped
 // straight from the server caps. allowed_cents and adjust_cap_cents
 // can come back negative; the client treats negative as 0 ("Nothing
-// due"). A non-adjust caller is locked to allowed; an adjust caller
-// types freely up to the cap. null return means caps were not read -
-// the caller uses its local fallback and the server still enforces.
+// due"). A non-adjust caller is locked to the journey-level allowed
+// here, and the dialog binds it further to the selected payment
+// (202: the server requires least(allowed, payment remaining)). An
+// adjust caller types freely up to the cap. null return means caps
+// were not read - the caller uses its local fallback and the server
+// still enforces.
 export function unlinkedCapsModal(opts: {
   caps: JourneyRefundCaps | null;
   canAdjust: boolean;

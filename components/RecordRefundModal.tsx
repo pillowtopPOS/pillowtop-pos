@@ -94,8 +94,20 @@ export default function RecordRefundModal({
   );
   const payment = payments.find((p) => p.id === paymentId) ?? payments[0];
   const maxCents = payment ? refundableCentsOnPayment(payment, events) : 0;
+  // The locked amount the server requires on an unlinked refund is the
+  // smaller of the journey credit and what the selected payment still
+  // has left (202), so a credit spread over payments binds to the
+  // payment. Linked refunds keep their action total untouched.
+  const lockedForPayment =
+    lockedAmountCents != null
+      ? actionId == null
+        ? Math.min(lockedAmountCents, maxCents)
+        : lockedAmountCents
+      : null;
+  const paymentBound =
+    lockedAmountCents != null && actionId == null && lockedAmountCents > maxCents;
   const [amount, setAmount] = useState(() =>
-    ((lockedAmountCents ?? Math.min(defaultAmountCents, maxCents)) / 100).toFixed(2)
+    ((lockedForPayment ?? Math.min(defaultAmountCents, maxCents)) / 100).toFixed(2)
   );
   const [method, setMethod] = useState(PAYMENT_METHOD_OPTIONS[0]);
   const [reason, setReason] = useState("");
@@ -127,11 +139,14 @@ export default function RecordRefundModal({
 
   function pickPayment(id: string) {
     setPaymentId(id);
-    if (lockedAmountCents != null) return;
     const next = payments.find((p) => p.id === id);
     if (next) {
       const left = refundableCentsOnPayment(next, events);
-      setAmount((Math.min(defaultAmountCents, left) / 100).toFixed(2));
+      const locked =
+        lockedAmountCents != null && actionId == null
+          ? Math.min(lockedAmountCents, left)
+          : lockedAmountCents;
+      setAmount(((locked ?? Math.min(defaultAmountCents, left)) / 100).toFixed(2));
     }
   }
 
@@ -275,9 +290,22 @@ export default function RecordRefundModal({
           />
           {lockedAmountCents != null && (
             <span className="mt-1 block text-xs text-slate-500">
-              The system sets this amount. A manager can change it.
+              {paymentBound
+                ? "This is the most that can be refunded from this payment."
+                : "The system sets this amount. A manager can change it."}
             </span>
           )}
+          {actionId == null &&
+            (lockedAmountCents ?? defaultAmountCents) > maxCents && (
+              <span className="mt-1 block text-xs text-slate-500">
+                $
+                {(
+                  ((lockedAmountCents ?? defaultAmountCents) - maxCents) /
+                  100
+                ).toFixed(2)}{" "}
+                can still be refunded from other payments on this order.
+              </span>
+            )}
           {taxCents > 0 && (
             <span className="mt-1 block text-xs text-slate-500">
               Includes ${(taxCents / 100).toFixed(2)} tax.
