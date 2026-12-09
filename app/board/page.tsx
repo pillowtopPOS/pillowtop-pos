@@ -2690,8 +2690,8 @@ function BoardContent() {
             {cancelNetPaid !== null && cancelNetPaid > 0 && (
               <p className="mt-3 text-xs font-medium text-amber-700">
                 The customer has paid ${cancelNetPaid.toFixed(2)}.
-                Cancelling does not refund them: record the refund in
-                Journey Activity after you cancel.
+                Cancelling does not refund them: after you cancel,
+                record the refund on the cancelled order.
               </p>
             )}
             {cancelError && (

@@ -667,30 +667,38 @@ begin
   end if;
 
   v_caps := public.journey_refund_caps(v_j_c);
-  -- net = 1000 deposit; due still 5000 -> credit 0 -> allowed 0. The
-  -- deposit is refundable only through the adjust cap (net - held).
+  -- 201: a cancelled journey's effective total is 0, so the whole $10
+  -- deposit is refundable credit. allowed = 1000 is the exact amount a
+  -- non-adjust caller must pass; the adjust cap is the same with nothing
+  -- held. net and amount_due are unchanged.
   if (v_caps ->> 'net_paid_cents')::int <> 1000
      or (v_caps ->> 'amount_due_cents')::int <> 5000
-     or (v_caps ->> 'effective_cents')::int <> 5000
-     or (v_caps ->> 'credit_cents')::int <> 0
-     or (v_caps ->> 'allowed_cents')::int <> 0
+     or (v_caps ->> 'effective_cents')::int <> 0
+     or (v_caps ->> 'credit_cents')::int <> 1000
+     or (v_caps ->> 'allowed_cents')::int <> 1000
      or (v_caps ->> 'adjust_cap_cents')::int <> 1000 then
     raise exception 'h: cancelled caps wrong: %', v_caps;
   end if;
 
+  -- A non-adjust caller must still pass the exact allowed amount.
   perform set_config('request.jwt.claim.sub', v_emp::text, true);
   perform set_config('request.jwt.claims',
     json_build_object('sub', v_emp::text)::text, true);
   v_bad := false;
   begin
     perform public.record_payment_refund(
-      v_pay, 10.00, 'CARD', 'deposit back', null, null);
+      v_pay, 9.99, 'CARD', 'short', null, null);
   exception when others then
     v_bad := true; v_msg := sqlerrm;
   end;
-  if not v_bad or v_msg not like 'No refund is due on this order%' then
-    raise exception 'h: deposit refund must need adjust, msg=%', v_msg;
+  if not v_bad or v_msg not like 'This refund must be exactly%' then
+    raise exception 'h: short refund must be exact-amount rejected, msg=%', v_msg;
   end if;
+  -- The exact full deposit now records under the plain refund permission.
+  v_refund := public.record_payment_refund(
+    v_pay, 10.00, 'CARD', 'deposit refund', null, null);
+
+  -- The owner over-cap probe is still refused: nothing may pass the cap.
   perform set_config('request.jwt.claim.sub', v_owner::text, true);
   perform set_config('request.jwt.claims',
     json_build_object('sub', v_owner::text)::text, true);
@@ -701,11 +709,9 @@ begin
   exception when others then
     v_bad := true; v_msg := sqlerrm;
   end;
-  if not v_bad or v_msg not like 'This refund would touch money held%' then
+  if not v_bad then
     raise exception 'h: adjust over-cap should refuse, msg=%', v_msg;
   end if;
-  v_refund := public.record_payment_refund(
-    v_pay, 10.00, 'CARD', 'deposit refund', null, null);
 
   -- ==== (j) Exempt snapshot: zero tax, zero tax refund ==================
   insert into public.sleep_journeys (customer_id, store_id, fulfillment_type)
