@@ -97,6 +97,24 @@ export const STATE_TRANSITIONS: Record<SleepJourneyState, StateTransition[]> = {
   ],
   Scheduled: [
     {
+      // m203: payments stay allowed on a booked order while its
+      // delivery day is open. The server keeps the journey Scheduled
+      // and keeps its BOOKED stop; the client target is Scheduled too,
+      // so choosing this never implies a state change.
+      to: "Scheduled",
+      event: "payment_completed",
+      label: "Record Payment",
+      requiredFields: [
+        { name: "amount", label: "Amount", type: "number" },
+        {
+          name: "payment_method",
+          label: "Payment method",
+          type: "select",
+          options: PAYMENT_METHOD_OPTIONS,
+        },
+      ],
+    },
+    {
       to: "Sleep Trial",
       event: "delivery_completed",
       label: "Mark delivered",

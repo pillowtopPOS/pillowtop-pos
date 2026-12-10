@@ -2390,6 +2390,11 @@ export default function JourneyWorkspace({
   if (followUpOverdue) attentionItems.push({ text: "Follow-up overdue", tone: "red" });
   if (events.some((e) => e.outcome === "UNKNOWN"))
     attentionItems.push({ text: "Payment outcome unknown", tone: "red" });
+  if (journey.current_state === "Scheduled" && balance !== null && balance > 0)
+    attentionItems.push({
+      text: `Balance due $${balance.toFixed(2)}. Collect before the delivery day closes.`,
+      tone: "red",
+    });
   if (trialStatus === "APPROVAL_REQUIRED" || urgentTrial?.item?.pending_exception_id)
     attentionItems.push({
       text:
@@ -3485,6 +3490,14 @@ export default function JourneyWorkspace({
                           The customer paid ${paid.toFixed(2)} on this
                           cancelled order. Refund them in your payment
                           system, then record the refund here.
+                        </p>
+                      )}
+                    {journey.current_state === "Scheduled" &&
+                      balance !== null &&
+                      balance > 0 && (
+                        <p className="mt-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700">
+                          Balance due ${balance.toFixed(2)}. Collect
+                          before the delivery day closes.
                         </p>
                       )}
                     {balance !== null &&
