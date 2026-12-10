@@ -1047,6 +1047,47 @@ export async function canFinalizeDelivery(): Promise<boolean> {
   return data === true;
 }
 
+// m204 truck lock: whether the order sits on a BOOKED stop on a CLOSED
+// delivery day. While locked the server rejects line edits, payments,
+// cancels, refunds and new returns/exchanges for every role; delivery
+// actions (mark delivered, cancel/move the stop, reopen the day) stay.
+// A failed read reports not-locked — the server still enforces.
+export type JourneyRouteLock = {
+  locked: boolean;
+  delivery_date: string | null;
+  day_closed: boolean;
+  has_active_stop: boolean;
+  stop_status: string | null;
+  truck_assigned: boolean;
+  window_set: boolean;
+  confirmation_call_logged: boolean;
+  message: string | null;
+};
+
+export async function fetchJourneyRouteLock(
+  journeyId: string
+): Promise<JourneyRouteLock> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("journey_delivery_lock_status", {
+    p_journey_id: journeyId,
+  });
+  if (error) {
+    console.error("journey_delivery_lock_status error", error);
+    return {
+      locked: false,
+      delivery_date: null,
+      day_closed: false,
+      has_active_stop: false,
+      stop_status: null,
+      truck_assigned: false,
+      window_set: false,
+      confirmation_call_logged: false,
+      message: null,
+    };
+  }
+  return data as JourneyRouteLock;
+}
+
 // Per-line stock readout for the completion dialog: requirement status
 // keyed by variant_id (the line item's product_id). Only 'ready' and
 // 'pending' drive the tag; 'cancelled' or a missing row means unknown.

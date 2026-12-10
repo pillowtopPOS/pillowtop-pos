@@ -80,6 +80,8 @@ import {
   updateJourneyFulfillment,
   updateJourneyLineItem,
   canFinalizeDelivery,
+  fetchJourneyRouteLock,
+  type JourneyRouteLock,
   fetchJourneyLiveTrialStatuses,
   fetchJourneyTrialItemRows,
   type TrialItemStatusRow,
@@ -1570,6 +1572,22 @@ export default function JourneyWorkspace({
   const [activityRefreshKey, setActivityRefreshKey] = useState(0);
   const [creditRefundOpen, setCreditRefundOpen] = useState(false);
 
+  // m204 truck lock: true while the order sits on a BOOKED stop on a
+  // CLOSED delivery day. The server enforces every rejection; the client
+  // mirrors it so the controls can't offer dead ends. Refetched with the
+  // panel — a stop cancel or day reopen releases it.
+  const [routeLock, setRouteLock] = useState<JourneyRouteLock | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchJourneyRouteLock(journey.id).then((s) => {
+      if (alive) setRouteLock(s);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [journey.id, activityRefreshKey]);
+  const routeLocked = routeLock?.locked === true;
+
   // T3b-3b fetch discipline: one journey_refund_caps call, refetched
   // only when money can have moved - a new event (payment, refund,
   // void; eventSignal) or a panel refresh (activityRefreshKey bumps on
@@ -2334,6 +2352,7 @@ export default function JourneyWorkspace({
   const orderLocked =
     Boolean(journey.delivered_at) ||
     Boolean(journey.cancelled_at) ||
+    routeLocked ||
     (isExchangeChild && !exchangeChildOpen) ||
     ["Sleep Trial", "Completed"].includes(journey.current_state);
 
@@ -2537,7 +2556,17 @@ export default function JourneyWorkspace({
       ? [{ label: "Reassign", onSelect: () => openReassign("choose") }]
       : []),
     ...(journey.current_state !== "Completed" && !journey.cancelled_at
-      ? isExchangeChild
+      ? routeLocked
+        ? [
+            {
+              label:
+                routeLock?.message ??
+                "This order is on a truck and the route is closed.",
+              disabled: true,
+              onSelect: () => {},
+            },
+          ]
+        : isExchangeChild
         ? [
             {
               label:
@@ -2609,6 +2638,22 @@ export default function JourneyWorkspace({
         <div className="grid grid-cols-1 gap-6 p-6 min-[900px]:grid-cols-[3fr_2fr]">
           <div className="min-w-0">
             <div className="space-y-3 text-sm">
+              {routeLocked && (
+                <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
+                  {routeLock?.message}
+                  {routeLock?.delivery_date && (
+                    <>
+                      {" "}
+                      <a
+                        href={`/delivery/day?date=${routeLock.delivery_date}`}
+                        className="underline"
+                      >
+                        Open the Delivery page
+                      </a>
+                    </>
+                  )}
+                </div>
+              )}
               {journey.inventory_ready_notified_at &&
                 INVENTORY_READY_STATES.has(journey.current_state) && (
                 <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
@@ -2673,7 +2718,9 @@ export default function JourneyWorkspace({
                 {panelTransitions
                   .filter((t) => t.event !== "delivery_completed")
                   .filter(
-                    (t) => t.event !== "payment_completed" || paymentAllowed
+                    (t) =>
+                      t.event !== "payment_completed" ||
+                      (paymentAllowed && !routeLocked)
                   )
                   .filter(
                     (t) => !(t.event === "trial_completed" && hasLiveExchange)
@@ -2740,7 +2787,7 @@ export default function JourneyWorkspace({
               stores={stores}
               currentEmployee={currentEmployee}
               canModerate={canReconcile}
-              canRecordRefund={canRecordRefund}
+              canRecordRefund={canRecordRefund && !routeLocked}
               refundLockedCents={lockedRefundCents}
               onChanged={handlePanelRefresh}
               refreshKey={activityRefreshKey}
@@ -3439,6 +3486,7 @@ export default function JourneyWorkspace({
                         </p>
                       )}
                     {canRecordRefund &&
+                      !routeLocked &&
                       creditCents > 0 &&
                       creditRefundPick.payment !== null &&
                       (pendingReturn != null &&
@@ -3502,6 +3550,7 @@ export default function JourneyWorkspace({
                       )}
                     {balance !== null &&
                       balance > 0 &&
+                      !routeLocked &&
                       transitions.find((t) => t.event === "payment_completed") && (
                         <button
                           onClick={() => onAction(journey, "payment_completed")}
