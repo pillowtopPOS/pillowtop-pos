@@ -145,6 +145,18 @@ check(
   "key carries split id and part number",
   k1 === "split-abc-part-1" && k2 === "split-abc-part-2"
 );
+check(
+  "attempt 1 is the bare key (default)",
+  splitIdempotencyKey("abc", 0, 1) === "split-abc-part-1"
+);
+check(
+  "attempt 2 suffixes -a2 (new event after recorded FAILED)",
+  splitIdempotencyKey("abc", 0, 2) === "split-abc-part-1-a2"
+);
+check(
+  "attempt 3 distinct from attempt 2",
+  splitIdempotencyKey("abc", 0, 3) !== splitIdempotencyKey("abc", 0, 2)
+);
 
 // ---- partial failure: sequential recorder simulation ----
 // Mirrors the page loops: record parts in order, stop on failure, keep
@@ -186,6 +198,105 @@ check(
   );
 }
 
+// ---- part-state machine: FAILED / UNKNOWN outcomes ----
+// Mirrors the page semantics: a non-SUCCEEDED outcome still wrote the
+// event, so a deliberate retry of that part is a NEW attempt (-aN key);
+// only SUCCEEDED advances the cursor.
+{
+  const parts = [5750, 5750];
+  const events: { key: string; outcome: string }[] = [];
+  const recordRpc = (key: string, outcome: string) => {
+    events.push({ key, outcome });
+    return `evt-${events.length}`;
+  };
+  // run 1: part 1 Cash SUCCEEDED, part 2 simulated-failure -> FAILED
+  const outcomes = ["SUCCEEDED", "FAILED"];
+  const attempts = [1, 1];
+  let recorded = 0;
+  let stopIndex = -1;
+  for (let i = recorded; i < parts.length; i++) {
+    const evtId = recordRpc(
+      splitIdempotencyKey("s1", i, attempts[i]),
+      outcomes[i]
+    );
+    if (outcomes[i] !== "SUCCEEDED") {
+      stopIndex = i;
+      break;
+    }
+    recorded = i + 1;
+  }
+  check("FAILED run: part 1 recorded", recorded === 1);
+  check("FAILED run: stopped at part 2", stopIndex === 1);
+  check(
+    "FAILED run: part 2's event exists with its stable key",
+    events[1].key === "split-s1-part-2" && events[1].outcome === "FAILED"
+  );
+  // retry the FAILED part -> new attempt key, part 1 untouched
+  attempts[1] += 1;
+  outcomes[1] = "SUCCEEDED";
+  for (let i = stopIndex; i < parts.length; i++) {
+    recordRpc(splitIdempotencyKey("s1", i, attempts[i]), outcomes[i]);
+    if (outcomes[i] === "SUCCEEDED") recorded = i + 1;
+  }
+  check("retry of FAILED part used -a2 key", events[2].key === "split-s1-part-2-a2");
+  check(
+    "retry never re-recorded part 1",
+    events.filter((e) => e.key === "split-s1-part-1").length === 1
+  );
+  check("all parts recorded after retry", recorded === 2);
+}
+
+{
+  // part 1 FAILED: nothing else is attempted
+  const events: string[] = [];
+  const outcomes = ["FAILED", "SUCCEEDED"];
+  let recorded = 0;
+  let stopped = -1;
+  for (let i = recorded; i < 2; i++) {
+    events.push(splitIdempotencyKey("s2", i, 1));
+    if (outcomes[i] !== "SUCCEEDED") {
+      stopped = i;
+      break;
+    }
+    recorded = i + 1;
+  }
+  check("part-1 FAILED: no part succeeded", recorded === 0);
+  check("part-1 FAILED: stopped at part 1", stopped === 0);
+  check(
+    "part-1 FAILED: part 2 never attempted",
+    events.length === 1 && events[0] === "split-s2-part-1"
+  );
+}
+
+{
+  // UNKNOWN outcome: event recorded, reconcile SUCCEEDED resumes parts
+  const events: { key: string; outcome: string }[] = [];
+  const outcomes = ["UNKNOWN", "SUCCEEDED"];
+  let recorded = 0;
+  let stoppedAt = -1;
+  for (let i = recorded; i < 2; i++) {
+    events.push({ key: splitIdempotencyKey("s3", i, 1), outcome: outcomes[i] });
+    if (outcomes[i] !== "SUCCEEDED") {
+      stoppedAt = i;
+      break;
+    }
+    recorded = i + 1;
+  }
+  check("UNKNOWN run: stopped at part 1 unresolved", stoppedAt === 0);
+  // Mark payment succeeded -> reconcile, then resume from index+1
+  outcomes[0] = "SUCCEEDED";
+  recorded = stoppedAt + 1;
+  for (let i = recorded; i < 2; i++) {
+    events.push({ key: splitIdempotencyKey("s3", i, 1), outcome: outcomes[i] });
+    recorded = i + 1;
+  }
+  check("reconcile-resume recorded part 2", recorded === 2);
+  check(
+    "reconcile-resume never re-recorded part 1",
+    events.filter((e) => e.key === "split-s3-part-1").length === 1
+  );
+}
+
 // ---- method -> outcome mapping matches the app's convention ----
 check("card succeeds", splitOutcomeForMethod("Credit card") === "SUCCEEDED");
 check(
@@ -210,6 +321,39 @@ const noTotal = validateSplitPlan({
 });
 check("zero split total rejected", noTotal.parts === null);
 
+// ---- over-limit split total (C) ----
+const overLimit = validateSplitPlan({
+  totalCents: 300000,
+  count: 2,
+  mode: "equal",
+  percents: [],
+  dollarCents: [],
+  maxCents: 259800,
+  maxLabel: "the balance due",
+});
+check("split total over the cap rejected", overLimit.parts === null);
+check(
+  "over-limit message names the cap and the label",
+  overLimit.problem === "The most you can split is $2598.00, the balance due."
+);
+const atLimit = validateSplitPlan({
+  totalCents: 259800,
+  count: 2,
+  mode: "equal",
+  percents: [],
+  dollarCents: [],
+  maxCents: 259800,
+});
+check("split total at the cap is valid", atLimit.parts !== null);
+const noCap = validateSplitPlan({
+  totalCents: 999999,
+  count: 2,
+  mode: "equal",
+  percents: [],
+  dollarCents: [],
+});
+check("no cap passed -> any total allowed", noCap.parts !== null);
+
 // ---- source wiring in both entry points ----
 const board = readFileSync(
   new URL("../app/board/page.tsx", import.meta.url),
@@ -233,7 +377,24 @@ check(
 );
 check(
   "board records parts with stable split keys",
-  /splitIdempotencyKey\(progress\.splitId, i\)/.test(board)
+  /splitIdempotencyKey\(\s*progress\.splitId,\s*i,\s*progress\.attempts/.test(
+    board
+  )
+);
+check(
+  "board caps the planner at the balance due",
+  /maxTotalCents=\{balanceCents\}/.test(board) &&
+    /maxLabel="the balance due"/.test(board)
+);
+check(
+  "board keeps a stopped run inside the modal",
+  /setSplitStop\(\{ index: i, kind: "outcome"/.test(board) &&
+    /Done - keep recorded parts/.test(board)
+);
+check(
+  "board offers reconcile + retry on the stopped part",
+  /reconcileSplitPart\("SUCCEEDED"\)/.test(board) &&
+    /Retry part \{splitStop\.index \+ 1\}/.test(board)
 );
 check(
   "checkout has a Full balance button",
@@ -249,11 +410,49 @@ check(
 );
 check(
   "checkout records parts with stable split keys",
-  /splitIdempotencyKey\(splitId, i\)/.test(checkout)
+  /splitIdempotencyKey\(splitId, i, tries\[i\]/.test(checkout)
 );
 check(
   "checkout follow-up date attaches to part 1 only",
   /followUpDueAt: i === 0/.test(checkout)
+);
+check(
+  "checkout caps the planner at the order total",
+  /maxTotalCents=\{Math\.round\(total \* 100\)\}/.test(checkout) &&
+    /maxLabel="the order total"/.test(checkout)
+);
+check(
+  "checkout names the stopped part and offers retry",
+  /Done - keep recorded parts/.test(checkout) &&
+    /reconcileSplitPart\("SUCCEEDED"\)/.test(checkout)
+);
+check(
+  "reconcile to SUCCEEDED resumes the split (checkout)",
+  /reconcileSplitPart[\s\S]*?recordSplit\(\s*splitRun\.journeyId[\s\S]*?index \+ 1/.test(
+    checkout
+  )
+);
+check(
+  "required deposit shown in both dialogs",
+  /Required deposit/.test(board) && /Required deposit/.test(checkout) &&
+    /fetchRequiredDeposit/.test(board) && /fetchRequiredDeposit/.test(checkout)
+);
+
+const plannerSrc = readFileSync(
+  new URL("../components/SplitPaymentPlanner.tsx", import.meta.url),
+  "utf8"
+);
+check(
+  "green parts-total line only when the plan is fully valid",
+  /plan && !problem[\s\S]*?matches the amount/.test(plannerSrc)
+);
+check(
+  "problem line shows in amber",
+  /text-amber-700[\s\S]*?Choose a payment method for each part/.test(plannerSrc)
+);
+check(
+  "planner passes the cap into validation",
+  /maxCents: maxTotalCents/.test(plannerSrc)
 );
 
 console.log(

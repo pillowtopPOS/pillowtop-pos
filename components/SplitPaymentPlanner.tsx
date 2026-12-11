@@ -24,10 +24,17 @@ export default function SplitPaymentPlanner({
   defaultTotalCents,
   methods,
   onPlan,
+  maxTotalCents,
+  maxLabel,
 }: {
   defaultTotalCents: number;
   methods: string[];
   onPlan: (plan: SplitPlan | null) => void;
+  // Cap on the amount being split: remaining balance due on the order
+  // panel, order total at checkout. Typing past it shows the problem
+  // line and blocks Confirm.
+  maxTotalCents?: number;
+  maxLabel?: string;
 }) {
   const [totalRaw, setTotalRaw] = useState(
     (defaultTotalCents / 100).toFixed(2)
@@ -66,6 +73,8 @@ export default function SplitPaymentPlanner({
     mode,
     percents: percentNums,
     dollarCents,
+    maxCents: maxTotalCents,
+    maxLabel,
   });
 
   const shownCents =
@@ -148,78 +157,75 @@ export default function SplitPaymentPlanner({
       {Array.from({ length: count }, (_, i) => (
         <div
           key={i}
-          className="grid grid-cols-[1fr_auto] items-end gap-2 rounded-md border border-slate-100 bg-slate-50 p-2"
+          className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2"
         >
-          <div className="grid grid-cols-2 gap-2">
-            {mode === "percent" ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-600">
-                  Part {i + 1} %
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={percents[i] ?? ""}
-                  onChange={(e) =>
-                    setPercents((p) =>
-                      p.map((v, j) => (j === i ? e.target.value : v))
-                    )
-                  }
-                  className={inputCls}
-                />
-              </div>
-            ) : mode === "dollars" ? (
-              <div>
-                <label className="block text-xs font-medium text-slate-600">
-                  Part {i + 1} $
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={amounts[i] ?? ""}
-                  onChange={(e) =>
-                    setAmounts((a) =>
-                      a.map((v, j) => (j === i ? e.target.value : v))
-                    )
-                  }
-                  className={inputCls}
-                />
-              </div>
-            ) : (
-              <div>
-                <span className="block text-xs font-medium text-slate-600">
-                  Part {i + 1}
-                </span>
-                <span className="mt-1 block px-2 py-1.5 text-sm font-medium text-slate-900">
-                  ${((shownCents[i] ?? 0) / 100).toFixed(2)}
-                </span>
-              </div>
-            )}
+          <div className="flex items-baseline justify-between">
+            <span className="text-xs font-semibold text-slate-700">
+              Part {i + 1} of {count}
+            </span>
+            <span className="text-sm font-medium text-slate-900">
+              ${((shownCents[i] ?? 0) / 100).toFixed(2)}
+            </span>
+          </div>
+          {mode === "percent" ? (
             <div>
               <label className="block text-xs font-medium text-slate-600">
-                Method
+                Percent
               </label>
-              <select
-                value={partMethods[i] ?? ""}
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={percents[i] ?? ""}
                 onChange={(e) =>
-                  setPartMethods((m) =>
-                    m.map((v, j) => (j === i ? e.target.value : v))
+                  setPercents((p) =>
+                    p.map((v, j) => (j === i ? e.target.value : v))
                   )
                 }
-                className={`${inputCls} bg-white`}
-              >
-                <option value="">Select…</option>
-                {methods.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+                className={inputCls}
+              />
             </div>
+          ) : mode === "dollars" ? (
+            <div>
+              <label className="block text-xs font-medium text-slate-600">
+                Amount
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={amounts[i] ?? ""}
+                onChange={(e) =>
+                  setAmounts((a) =>
+                    a.map((v, j) => (j === i ? e.target.value : v))
+                  )
+                }
+                className={inputCls}
+              />
+            </div>
+          ) : null}
+          <div>
+            <label className="block text-xs font-medium text-slate-600">
+              Method
+            </label>
+            <select
+              value={partMethods[i] ?? ""}
+              onChange={(e) =>
+                setPartMethods((m) =>
+                  m.map((v, j) => (j === i ? e.target.value : v))
+                )
+              }
+              className={`${inputCls} w-full bg-white`}
+            >
+              <option value="">Select…</option>
+              {methods.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </div>
-          <div className="min-w-[110px]">
+          <div>
             <label className="block text-xs font-medium text-slate-600">
               Reference (optional)
             </label>
@@ -234,35 +240,29 @@ export default function SplitPaymentPlanner({
               className={inputCls}
             />
           </div>
-          {mode !== "equal" && (
-            <p className="col-span-2 text-xs text-slate-500">
-              = ${((shownCents[i] ?? 0) / 100).toFixed(2)}
-            </p>
-          )}
         </div>
       ))}
 
       <div className="text-xs">
-        <span className="font-medium text-slate-700">
-          Parts total: ${(shownSum / 100).toFixed(2)}
-        </span>
-        <span
-          className={
-            remaining === 0 && totalCents > 0
-              ? "ml-2 text-emerald-700"
-              : "ml-2 text-amber-700"
-          }
-        >
-          {totalCents > 0 && remaining === 0
-            ? "matches the amount"
-            : remaining > 0
-            ? `$${(remaining / 100).toFixed(2)} left to split`
-            : `$${(-remaining / 100).toFixed(2)} over`}
-        </span>
+        {plan && !problem ? (
+          <span className="font-medium text-emerald-700">
+            Parts total: ${(shownSum / 100).toFixed(2)} matches the amount
+          </span>
+        ) : (
+          <span className="font-medium text-slate-700">
+            Parts total: ${(shownSum / 100).toFixed(2)}
+          </span>
+        )}
+        {remaining !== 0 && (
+          <span className="ml-2 text-amber-700">
+            {remaining > 0
+              ? `$${(remaining / 100).toFixed(2)} left to split`
+              : `$${(-remaining / 100).toFixed(2)} over`}
+          </span>
+        )}
         {(problem || methodsMissing) && (
-          <p className="mt-1 text-slate-500">
-            {problem ??
-              "Choose a payment method for each part."}
+          <p className="mt-1 text-amber-700">
+            {problem ?? "Choose a payment method for each part."}
           </p>
         )}
       </div>

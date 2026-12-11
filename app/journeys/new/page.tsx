@@ -15,7 +15,10 @@ import {
   type Store,
   type PaymentOutcome,
 } from "@/lib/journeys/queries";
-import { requestDepositException } from "@/lib/journeys/deposit";
+import {
+  fetchRequiredDeposit,
+  requestDepositException,
+} from "@/lib/journeys/deposit";
 import SplitPaymentPlanner, {
   type SplitPlan,
 } from "@/components/SplitPaymentPlanner";
@@ -166,6 +169,8 @@ export default function NewJourneyPage() {
     // Split context: which part the exception covers; approval records
     // that part with its split key and the remaining parts resume.
     splitIndex?: number;
+    // The floor the server enforced, shown in the dialog.
+    requiredAmount?: number;
   } | null>(null);
   // Split payment state: the planner emits a validated plan; splitRun
   // tracks a recording run (which journey, which parts are done) so a
@@ -177,8 +182,19 @@ export default function NewJourneyPage() {
     splitId: string;
     plan: SplitPlan;
     recorded: number;
-    error?: string;
+    attempts: number[];
+    // Which part stopped and why. Recorded parts are never re-recorded;
+    // a recorded-FAILED part retries under a new -aN key, a transport
+    // error retries under the same key.
+    stop?: {
+      index: number;
+      kind: "outcome" | "error";
+      outcome?: PaymentOutcome;
+      eventId?: string;
+      message?: string;
+    };
   } | null>(null);
+  const [splitRetryMethod, setSplitRetryMethod] = useState("");
   const [step, setStep] = useState<0 | 1 | 2 | 3>(0);
 
   const [mode, setMode] = useState<"quote" | "purchase" | null>(null);
@@ -551,8 +567,10 @@ export default function NewJourneyPage() {
     journeyId: string,
     plan: SplitPlan,
     splitId: string,
-    startAt: number
+    startAt: number,
+    attempts?: number[]
   ): Promise<"done" | "stopped"> {
+    const tries = attempts ?? plan.parts.map(() => 1);
     for (let i = startAt; i < plan.parts.length; i++) {
       const part = plan.parts[i];
       try {
@@ -561,18 +579,38 @@ export default function NewJourneyPage() {
           journeyId,
           amount: part.amountCents / 100,
           paymentMethod: part.method,
-          idempotencyKey: splitIdempotencyKey(splitId, i),
+          idempotencyKey: splitIdempotencyKey(splitId, i, tries[i] ?? 1),
           outcome,
           followUpDueAt: i === 0 ? purchase.followUpDueAt || undefined : undefined,
           reference: part.reference || undefined,
         });
-        setSplitRun((prev) =>
-          prev ? { ...prev, recorded: i + 1, error: undefined } : prev
-        );
         if (outcome !== "SUCCEEDED") {
-          setCreated({ journeyId, paymentEventId, outcome });
+          // Stop inside the page and name the part; the stopped panel
+          // offers reconcile / retry / done - not the generic outcome
+          // screen. recorded stays at i: this part is stopped, not
+          // counted.
+          setSplitRun((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  recorded: i,
+                  attempts: tries,
+                  stop: {
+                    index: i,
+                    kind: "outcome",
+                    outcome,
+                    eventId: paymentEventId,
+                  },
+                }
+              : prev
+          );
           return "stopped";
         }
+        setSplitRun((prev) =>
+          prev
+            ? { ...prev, recorded: i + 1, attempts: tries, stop: undefined }
+            : prev
+        );
       } catch (e: any) {
         const msg: string = e.message ?? "";
         if (
@@ -585,15 +623,23 @@ export default function NewJourneyPage() {
             method: part.method,
             splitIndex: i,
           });
+          fetchRequiredDeposit(journeyId)
+            .then((requiredAmount) =>
+              setPendingDepositException((prev) =>
+                prev && prev.journeyId === journeyId
+                  ? { ...prev, requiredAmount }
+                  : prev
+              )
+            )
+            .catch(() => {});
           return "stopped";
         }
         setSplitRun((prev) =>
           prev
             ? {
                 ...prev,
-                error: `Recorded ${i} of ${plan.parts.length} payments. Part ${
-                  i + 1
-                } failed: ${msg || "payment failed"}. Retry records only the remaining parts.`,
+                attempts: tries,
+                stop: { index: i, kind: "error", message: msg || "Payment failed" },
               }
             : prev
         );
@@ -782,7 +828,13 @@ export default function NewJourneyPage() {
           return;
         }
         const splitId = crypto.randomUUID();
-        setSplitRun({ journeyId, splitId, plan: splitPlan, recorded: 0 });
+        setSplitRun({
+          journeyId,
+          splitId,
+          plan: splitPlan,
+          recorded: 0,
+          attempts: splitPlan.parts.map(() => 1),
+        });
         const done = await recordSplit(journeyId, splitPlan, splitId, 0);
         if (done === "done") {
           router.push("/board");
@@ -828,6 +880,15 @@ export default function NewJourneyPage() {
           amount: paid,
           method: purchase.paymentMethod,
         });
+        fetchRequiredDeposit(journeyId)
+          .then((requiredAmount) =>
+            setPendingDepositException((prev) =>
+              prev && prev.journeyId === journeyId
+                ? { ...prev, requiredAmount }
+                : prev
+            )
+          )
+          .catch(() => {});
         setSaving(false);
         return;
       }
@@ -908,7 +969,11 @@ export default function NewJourneyPage() {
         // recording is still the same part.
         idempotencyKey:
           splitIndex != null && splitRun
-            ? splitIdempotencyKey(splitRun.splitId, splitIndex)
+            ? splitIdempotencyKey(
+                splitRun.splitId,
+                splitIndex,
+                splitRun.attempts[splitIndex] ?? 1
+              )
             : crypto.randomUUID(),
         outcome,
         followUpDueAt: purchase.followUpDueAt,
@@ -927,18 +992,29 @@ export default function NewJourneyPage() {
             splitRun.journeyId,
             splitRun.plan,
             splitRun.splitId,
-            splitIndex + 1
+            splitIndex + 1,
+            splitRun.attempts
           );
           if (done === "done") {
             router.push("/board");
           }
           return;
         }
-        setCreated({
-          journeyId: pendingDepositException.journeyId,
-          paymentEventId,
-          outcome,
-        });
+        // The approved part itself came back non-SUCCEEDED: stop on it.
+        setSplitRun((prev) =>
+          prev
+            ? {
+                ...prev,
+                recorded: splitIndex,
+                stop: {
+                  index: splitIndex,
+                  kind: "outcome",
+                  outcome,
+                  eventId: paymentEventId,
+                },
+              }
+            : prev
+        );
         return;
       }
 
@@ -963,6 +1039,73 @@ export default function NewJourneyPage() {
 
   function closeDepositException() {
     setPendingDepositException(null);
+  }
+
+  // Stopped-split actions on the created order's checkout screen: retry
+  // the stopped part (same key for a transport error, -aN key after a
+  // recorded FAILED), change its method and retry, reconcile a recorded
+  // outcome, or keep what recorded and go to the board.
+  async function retrySplitPart(index: number, method?: string) {
+    if (!splitRun) return;
+    let plan = splitRun.plan;
+    if (method && method !== plan.parts[index].method) {
+      plan = {
+        ...plan,
+        parts: plan.parts.map((p, j) =>
+          j === index ? { ...p, method } : p
+        ),
+      };
+      setSplitRun((prev) => (prev ? { ...prev, plan } : prev));
+    }
+    const attempts = [...splitRun.attempts];
+    if (splitRun.stop?.kind === "outcome") {
+      attempts[index] = (attempts[index] ?? 1) + 1;
+    }
+    setSaving(true);
+    try {
+      const done = await recordSplit(
+        splitRun.journeyId,
+        plan,
+        splitRun.splitId,
+        index,
+        attempts
+      );
+      if (done === "done") router.push("/board");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function reconcileSplitPart(newOutcome: PaymentOutcome) {
+    if (!splitRun?.stop?.eventId) return;
+    const index = splitRun.stop.index;
+    setSaving(true);
+    try {
+      await reconcilePayment(splitRun.stop.eventId, newOutcome);
+      if (newOutcome === "SUCCEEDED") {
+        setSplitRun((prev) =>
+          prev ? { ...prev, recorded: index + 1, stop: undefined } : prev
+        );
+        const done = await recordSplit(
+          splitRun.journeyId,
+          splitRun.plan,
+          splitRun.splitId,
+          index + 1,
+          splitRun.attempts
+        );
+        if (done === "done") router.push("/board");
+      } else {
+        setSplitRun((prev) =>
+          prev
+            ? { ...prev, stop: { index, kind: "outcome", outcome: "FAILED" } }
+            : prev
+        );
+      }
+    } catch (e: any) {
+      setError(e.message ?? "Reconciliation failed");
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleReconcile(newOutcome: PaymentOutcome) {
@@ -2187,35 +2330,112 @@ export default function NewJourneyPage() {
             {splitOpen && (
               <SplitPaymentPlanner
                 defaultTotalCents={Math.round(total * 100)}
+                maxTotalCents={Math.round(total * 100)}
+                maxLabel="the order total"
                 methods={PAYMENT_METHODS}
                 onPlan={setSplitPlan}
               />
             )}
 
-            {splitRun?.error && (
-              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                <p>{splitRun.error}</p>
+            {splitRun?.stop && (
+              <div className="space-y-2">
+                {splitRun.plan.parts.map((p, i) => {
+                  const label = `Part ${i + 1} of ${
+                    splitRun.plan.parts.length
+                  }, $${(p.amountCents / 100).toFixed(2)}${
+                    p.method ? `, ${p.method}` : ""
+                  }`;
+                  const status =
+                    i < splitRun.recorded
+                      ? "recorded"
+                      : i === splitRun.stop?.index
+                      ? "stopped"
+                      : "pending";
+                  return (
+                    <p
+                      key={i}
+                      className={`rounded-md px-3 py-2 text-xs font-medium ${
+                        status === "recorded"
+                          ? "border border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : status === "stopped"
+                          ? "border border-red-200 bg-red-50 text-red-700"
+                          : "border border-slate-200 bg-slate-50 text-slate-500"
+                      }`}
+                    >
+                      {label}
+                      {status === "recorded" && " was recorded."}
+                      {status === "stopped" &&
+                        (splitRun.stop?.kind === "outcome"
+                          ? splitRun.stop.outcome === "FAILED"
+                            ? " - the payment was recorded as failed. No money was collected."
+                            : " - the payment is unresolved. Confirm it before continuing."
+                          : ` - ${splitRun.stop?.message ?? "failed"}.`)}
+                      {status === "pending" && " - not recorded yet."}
+                    </p>
+                  );
+                })}
+                {splitRun.stop.kind === "outcome" && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => reconcileSplitPart("SUCCEEDED")}
+                      className="rounded-md bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                    >
+                      Mark payment succeeded
+                    </button>
+                    {splitRun.stop.outcome === "UNKNOWN" && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => reconcileSplitPart("FAILED")}
+                        className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                      >
+                        Mark payment failed
+                      </button>
+                    )}
+                  </div>
+                )}
+                {(splitRun.stop.kind === "error" ||
+                  splitRun.stop.outcome === "FAILED") && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={
+                        splitRetryMethod ||
+                        splitRun.plan.parts[splitRun.stop.index].method
+                      }
+                      onChange={(e) => setSplitRetryMethod(e.target.value)}
+                      className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-brand-500 focus:outline-none"
+                    >
+                      {PAYMENT_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() =>
+                        retrySplitPart(
+                          splitRun.stop!.index,
+                          splitRetryMethod ||
+                            splitRun.plan.parts[splitRun.stop!.index].method
+                        )
+                      }
+                      className="rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+                    >
+                      Retry part {splitRun.stop.index + 1}
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={async () => {
-                    if (!splitRun) return;
-                    setSaving(true);
-                    try {
-                      const done = await recordSplit(
-                        splitRun.journeyId,
-                        splitRun.plan,
-                        splitRun.splitId,
-                        splitRun.recorded
-                      );
-                      if (done === "done") router.push("/board");
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
-                  className="mt-2 rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+                  onClick={() => router.push("/board")}
+                  className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  Record remaining payments
+                  Done - keep recorded parts
                 </button>
               </div>
             )}
@@ -2294,7 +2514,7 @@ export default function NewJourneyPage() {
               </button>
               <button
                 onClick={handleSubmit}
-                disabled={saving || !canSubmitPurchase}
+                disabled={saving || !canSubmitPurchase || splitRun != null}
                 className="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
               >
                 {saving ? "Saving…" : "Create Purchase"}
@@ -2408,6 +2628,16 @@ export default function NewJourneyPage() {
               The proposed payment of{" "}
               <strong>${pendingDepositException.amount.toFixed(2)}</strong> is below the
               required deposit for this order.
+              {pendingDepositException.requiredAmount != null && (
+                <>
+                  {" "}
+                  Required deposit:{" "}
+                  <strong>
+                    ${pendingDepositException.requiredAmount.toFixed(2)}
+                  </strong>
+                  .
+                </>
+              )}
             </p>
 
             {pendingDepositException.error && (

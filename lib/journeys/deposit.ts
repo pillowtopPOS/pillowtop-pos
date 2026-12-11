@@ -65,6 +65,21 @@ export async function upsertDepositPolicy(policy: {
   if (error) throw new Error(error.message);
 }
 
+// Same calculation the server uses inside record_payment_event
+// (deposit_policies x journey price, EXCHANGE -> 0). Shown in the
+// deposit-exception dialog so the number on screen is the floor the
+// server enforced.
+export async function fetchRequiredDeposit(journeyId: string): Promise<number> {
+  const supabase = createClient();
+
+  const { data, error } = await supabase.rpc("calculate_required_deposit", {
+    p_journey_id: journeyId,
+  });
+
+  if (error) throw new Error(error.message);
+  return Number(data ?? 0);
+}
+
 export async function requestDepositException(
   journeyId: string,
   proposedAmount: number,

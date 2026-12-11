@@ -53,8 +53,16 @@ export function percentsTotal(percents: number[]): number {
 
 // A retry of the same part must reuse the same key - the server's
 // idempotency key is what makes a retried part record exactly once.
-export function splitIdempotencyKey(splitId: string, partIndex: number): string {
-  return `split-${splitId}-part-${partIndex + 1}`;
+// A part whose payment event was recorded but FAILED gets a NEW event
+// on a deliberate re-attempt: attempt 2+ appends -aN so it is not the
+// same logical payment. Transport-failure retries keep attempt 1.
+export function splitIdempotencyKey(
+  splitId: string,
+  partIndex: number,
+  attempt = 1
+): string {
+  const base = `split-${splitId}-part-${partIndex + 1}`;
+  return attempt <= 1 ? base : `${base}-a${attempt}`;
 }
 
 // Parse a dollars string to whole cents; null when not a clean number.
@@ -82,9 +90,22 @@ export function validateSplitPlan(input: {
   mode: SplitMode;
   percents: number[];
   dollarCents: (number | null)[];
+  // Optional cap: the split total can never exceed what is due (the
+  // remaining balance on the board, the order total at checkout).
+  maxCents?: number;
+  maxLabel?: string;
 }): { parts: number[] | null; problem: string | null } {
-  const { totalCents, count, mode, percents, dollarCents } = input;
+  const { totalCents, count, mode, percents, dollarCents, maxCents, maxLabel } =
+    input;
   if (totalCents <= 0) return { parts: null, problem: "Enter an amount to split." };
+  if (maxCents != null && totalCents > maxCents) {
+    return {
+      parts: null,
+      problem: `The most you can split is $${(maxCents / 100).toFixed(2)}${
+        maxLabel ? `, ${maxLabel}` : ""
+      }.`,
+    };
+  }
   if (count < MIN_SPLIT_PARTS || count > MAX_SPLIT_PARTS) {
     return { parts: null, problem: `Splits are ${MIN_SPLIT_PARTS}-${MAX_SPLIT_PARTS} payments.` };
   }
