@@ -1564,6 +1564,10 @@ function BoardContent() {
           }
           progress = { ...progress, recorded: i + 1 };
           setSplitProgress(progress);
+          // Refresh the journey behind the modal after EVERY recorded
+          // part (paid/balance/payments tab), still strictly in order -
+          // the same refresh a single payment triggers at the end.
+          await handleReassigned(journey.id);
         } catch (e: any) {
           const msg = e.message ?? "";
           if (
@@ -2196,11 +2200,11 @@ function BoardContent() {
           saving={boardBusy}
         >
           <div
-            className={`w-full rounded-lg border border-slate-200 bg-white p-6 shadow-lg ${
+            className={`w-full rounded-lg border border-slate-200 bg-white p-6 pb-0 shadow-lg max-h-[90vh] flex flex-col overflow-hidden ${
               splitOpen ? "max-w-2xl" : "max-w-sm"
             }`}
           >
-            <h2 className="mb-2 text-lg font-semibold text-slate-900">
+            <h2 className="mb-2 shrink-0 text-lg font-semibold text-slate-900">
               {pendingTransition.transition.event === "delivery_completed"
                 ? completionMethod === "pickup"
                   ? "Mark picked up"
@@ -2233,6 +2237,10 @@ function BoardContent() {
                   })()}
                 </p>
               )}
+            {/* Scrollable body: the footer stays pinned below it so
+                Confirm/Cancel are always visible at short viewports
+                (a 3-part split overflowed a 720px window). */}
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1">
             {(() => {
               const isCompletion =
                 pendingTransition.transition.event === "delivery_completed";
@@ -2938,7 +2946,8 @@ function BoardContent() {
               })
               )}
             </div>
-            <div className="mt-4 flex gap-2">
+            </div>
+            <div className="mt-2 mb-6 flex shrink-0 gap-2 border-t border-slate-100 pt-4">
               <button
                 onClick={() => {
                   if (

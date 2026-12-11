@@ -18,6 +18,7 @@ import {
   percentsTotal,
   splitIdempotencyKey,
   splitOutcomeForMethod,
+  splitPlanKey,
   parseDollarsToCents,
   validateSplitPlan,
   MAX_SPLIT_PARTS,
@@ -354,6 +355,58 @@ const noCap = validateSplitPlan({
 });
 check("no cap passed -> any total allowed", noCap.parts !== null);
 
+// ---- stable plan key (the render-loop fix) ----
+// The planner emits onPlan only when this key changes. The bug was
+// keying on fresh arrays/objects, so every render looked new.
+const keyInput = {
+  totalCents: 11500,
+  count: 2,
+  mode: "dollars" as const,
+  partCents: [6000, 5500] as (number | null)[],
+  methods: ["Cash", "Credit card"],
+  refs: ["", ""],
+};
+check(
+  "plan key identical for identical inputs",
+  splitPlanKey(keyInput) === splitPlanKey({ ...keyInput })
+);
+check(
+  "plan key identical for fresh array instances",
+  splitPlanKey(keyInput) ===
+    splitPlanKey({
+      ...keyInput,
+      partCents: [...keyInput.partCents],
+      methods: [...keyInput.methods],
+      refs: [...keyInput.refs],
+    })
+);
+check(
+  "plan key differs when a part amount changes",
+  splitPlanKey(keyInput) !==
+    splitPlanKey({ ...keyInput, partCents: [6000, 5501] })
+);
+check(
+  "plan key differs when a method changes",
+  splitPlanKey(keyInput) !==
+    splitPlanKey({ ...keyInput, methods: ["Cash", "Check"] })
+);
+check(
+  "plan key differs when a reference changes",
+  splitPlanKey(keyInput) !==
+    splitPlanKey({ ...keyInput, refs: ["", "ck-42"] })
+);
+check(
+  "plan key differs when the split total changes",
+  splitPlanKey(keyInput) !== splitPlanKey({ ...keyInput, totalCents: 5000 })
+);
+check(
+  "plan key differs between invalid and valid (partCents null)",
+  splitPlanKey({ ...keyInput, partCents: null }) !== splitPlanKey(keyInput)
+);
+// NOTE: no react-test-renderer/jsdom is installed, so a real render
+// counting onPlan calls could not be added - the extracted key is the
+// tested seam.
+
 // ---- source wiring in both entry points ----
 const board = readFileSync(
   new URL("../app/board/page.tsx", import.meta.url),
@@ -453,6 +506,24 @@ check(
 check(
   "planner passes the cap into validation",
   /maxCents: maxTotalCents/.test(plannerSrc)
+);
+check(
+  "planner emits onPlan keyed on inputs, not object identity",
+  /lastPlanKey\.current === planKey|planKey === lastPlanKey\.current/.test(
+    plannerSrc
+  ) && /\}, \[planKey, onPlan\]\)/.test(plannerSrc)
+);
+check(
+  "board refreshes the journey after each recorded part",
+  /recorded: i \+ 1 \};\s*\n\s*setSplitProgress\(progress\);\s*\n[\s\S]*?handleReassigned\(journey\.id\)/.test(
+    board
+  )
+);
+check(
+  "payment modal body scrolls with a pinned footer",
+  /max-h-\[90vh\] flex flex-col overflow-hidden/.test(board) &&
+    /overflow-y-auto/.test(board) &&
+    /flex shrink-0 gap-2 border-t/.test(board)
 );
 
 console.log(

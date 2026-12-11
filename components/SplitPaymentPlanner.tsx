@@ -4,7 +4,7 @@
 // split by Equal, Percent or Dollars, give each part its own method and
 // optional reference. Emits a validated plan to the parent, which
 // records the parts one at a time through the existing payment path.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   centsSum,
   equalSplitCents,
@@ -12,6 +12,7 @@ import {
   percentSplitCents,
   type SplitMode,
   type SplitPart,
+  splitPlanKey,
   validateSplitPlan,
 } from "@/lib/payments/split";
 
@@ -100,9 +101,26 @@ export default function SplitPaymentPlanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [totalCents, count, mode, partCents, methodsMissing, partMethods.join(","), partRefs.join(",")]);
 
+  // Emit to the parent ONLY when the plan's inputs actually change.
+  // partCents/plan are fresh objects on every render, so keying the
+  // effect on them made onPlan -> parent setState -> re-render loop
+  // forever (the checkout "Saving..." hang). The key is a string of the
+  // values, so identical inputs short-circuit here.
+  const planKey = splitPlanKey({
+    totalCents,
+    count,
+    mode,
+    partCents,
+    methods: partMethods.slice(0, count),
+    refs: partRefs.slice(0, count),
+  });
+  const lastPlanKey = useRef<string | null>(null);
   useEffect(() => {
+    if (planKey === lastPlanKey.current) return;
+    lastPlanKey.current = planKey;
     onPlan(plan);
-  }, [plan, onPlan]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planKey, onPlan]);
 
   const inputCls =
     "mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500";

@@ -2295,7 +2295,10 @@ export default function NewJourneyPage() {
         )}
 
         {step === 3 && mode === "purchase" && (
-          <div className="space-y-4">
+          <div className="flex max-h-[calc(100vh-12rem)] flex-col">
+            {/* Scrollable body; the button row below stays pinned so
+                Create Purchase is always visible at short viewports. */}
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             <h2 className="text-sm font-semibold text-slate-700">Pricing & Payment</h2>
 
             <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-sm">
@@ -2493,7 +2496,8 @@ export default function NewJourneyPage() {
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2">
+            </div>
+            <div className="mt-2 flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 pt-4">
               {shipToSubmitError &&
                 fulfillmentType === "delivery" &&
                 selectedCustomer &&

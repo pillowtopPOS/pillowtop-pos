@@ -18,6 +18,30 @@ export type SplitPart = {
   reference: string;
 };
 
+// Identity key for a plan's INPUTS, not object identity: the planner
+// recomputes the partCents array on every render, so depending on the
+// array/object reference makes every render look like a new plan and
+// re-fires the parent's onPlan -> setState -> re-render forever.
+// Identical inputs produce an identical string; any change a submit
+// would read produces a different one.
+export function splitPlanKey(input: {
+  totalCents: number;
+  count: number;
+  mode: SplitMode;
+  partCents: (number | null)[] | null;
+  methods: (string | undefined)[];
+  refs: (string | undefined)[];
+}): string {
+  return JSON.stringify([
+    input.totalCents,
+    input.count,
+    input.mode,
+    input.partCents,
+    input.methods,
+    input.refs,
+  ]);
+}
+
 // Equal split: every part gets the floor share, the LAST part takes the
 // remainder cent(s) so the parts always sum exactly to the total.
 // $100.01 / 3 -> [3333, 3333, 3335] cents.
