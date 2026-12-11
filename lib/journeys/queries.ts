@@ -1635,6 +1635,9 @@ export async function recordPaymentEvent(options: {
   outcome: PaymentOutcome;
   followUpDueAt?: string;
   depositApprovalId?: string;
+  // Optional note stored on the event (split payments record a
+  // per-part reference for the card terminal slip).
+  reference?: string;
 }) {
   const supabase = createClient();
 
@@ -1654,6 +1657,9 @@ export async function recordPaymentEvent(options: {
 
   if (options.followUpDueAt) {
     eventData.follow_up_due_at = options.followUpDueAt;
+  }
+  if (options.reference) {
+    eventData.reference = options.reference;
   }
 
   const { data, error } = await supabase.rpc("record_payment_event", {

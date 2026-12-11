@@ -46,6 +46,7 @@ import {
   fetchJourneyRequirementStatuses,
   fetchJourneyLiveTrialStatuses,
   recordPayment,
+  recordPaymentEvent,
   fetchTotalPaid,
   reconcilePayment,
   cancelJourney,
@@ -59,6 +60,13 @@ import {
   type Store,
 } from "@/lib/journeys/queries";
 import { requestDepositException } from "@/lib/journeys/deposit";
+import SplitPaymentPlanner, {
+  type SplitPlan,
+} from "@/components/SplitPaymentPlanner";
+import {
+  splitIdempotencyKey,
+  splitOutcomeForMethod,
+} from "@/lib/payments/split";
 import {
   evaluateSleepTrialItems,
   mostUrgentEvaluation,
@@ -107,6 +115,7 @@ import {
   getTransitionForTarget,
   getTransitionForEvent,
   transitionAppliesToFulfillment,
+  PAYMENT_METHOD_OPTIONS,
   type JourneyEventType,
   type StateTransition,
 } from "@/lib/journeys/state";
@@ -251,7 +260,33 @@ function BoardContent() {
     requestId?: string;
     reason?: string;
     error?: string;
+    // Split context: which part of a split this exception covers. After
+    // approval the part records with its split key and the rest resume.
+    splitIndex?: number;
   } | null>(null);
+  // Split payment state for the Record Payment modal: the planner emits
+  // a validated plan; splitProgress tracks which parts already recorded
+  // so a failed run retries only the unrecorded parts.
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitPlan, setSplitPlan] = useState<SplitPlan | null>(null);
+  const [splitProgress, setSplitProgress] = useState<{
+    splitId: string;
+    plan: SplitPlan;
+    recorded: number;
+  } | null>(null);
+
+  // Fresh split state each time a transition modal opens. NOT cleared on
+  // close: the deposit-exception and reconcile dialogs clear
+  // pendingTransition while a split is mid-flight, and the resume paths
+  // need the progress to survive.
+  useEffect(() => {
+    if (pendingTransition) {
+      setSplitOpen(false);
+      setSplitPlan(null);
+      setSplitProgress(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingTransition?.journey.id, pendingTransition?.transition.event]);
   const [pendingOverpayment, setPendingOverpayment] = useState<{
     journey: JourneyWithDetails;
     amount: number;
@@ -1266,6 +1301,21 @@ function BoardContent() {
     setBoardBusy(true);
     try {
       await reconcilePayment(pendingReconcile.paymentEventId, newOutcome);
+      // A split part that reconciles SUCCEEDED counts as recorded; the
+      // rest of the split resumes without reopening the modal.
+      if (
+        newOutcome === "SUCCEEDED" &&
+        splitProgress &&
+        splitProgress.recorded < splitProgress.plan.parts.length
+      ) {
+        const journey = pendingReconcile.journey;
+        setPendingReconcile(null);
+        await submitSplitPayment(journey, splitProgress.plan, {
+          splitId: splitProgress.splitId,
+          recorded: splitProgress.recorded,
+        });
+        return;
+      }
       await handleReassigned(pendingReconcile.journey.id);
       setPendingReconcile(null);
     } catch (e: any) {
@@ -1299,13 +1349,33 @@ function BoardContent() {
   async function recordPaymentWithException() {
     if (!pendingDepositException?.requestId) return;
     setBoardBusy(true);
+    const splitIndex = pendingDepositException.splitIndex;
+    const journey = pendingDepositException.journey;
     try {
-      const { paymentEventId, outcome } = await recordPayment(
-        pendingDepositException.journey.id,
-        pendingDepositException.amount,
-        pendingDepositException.method,
-        pendingDepositException.requestId
-      );
+      const outcome = splitOutcomeForMethod(pendingDepositException.method);
+      const paymentEventId =
+        splitIndex != null && splitProgress
+          ? // A split part keeps its stable idempotency key: approving
+            // the exception and recording is still the same part.
+            await recordPaymentEvent({
+              journeyId: journey.id,
+              amount: pendingDepositException.amount,
+              paymentMethod: pendingDepositException.method,
+              idempotencyKey: splitIdempotencyKey(
+                splitProgress.splitId,
+                splitIndex
+              ),
+              outcome,
+              depositApprovalId: pendingDepositException.requestId,
+            })
+          : (
+              await recordPayment(
+                pendingDepositException.journey.id,
+                pendingDepositException.amount,
+                pendingDepositException.method,
+                pendingDepositException.requestId
+              )
+            ).paymentEventId;
       if (outcome !== "SUCCEEDED") {
         setPendingReconcile({
           journey: pendingDepositException.journey,
@@ -1313,6 +1383,17 @@ function BoardContent() {
           outcome,
         });
         setPendingDepositException(null);
+        return;
+      }
+      if (splitIndex != null && splitProgress) {
+        // The approved part is recorded; the rest of the split resumes.
+        const next = { ...splitProgress, recorded: splitIndex + 1 };
+        setSplitProgress(next);
+        setPendingDepositException(null);
+        await submitSplitPayment(journey, splitProgress.plan, {
+          splitId: next.splitId,
+          recorded: next.recorded,
+        });
         return;
       }
       setPendingDepositException(null);
@@ -1366,6 +1447,118 @@ function BoardContent() {
         return;
       }
       setModalError(msg ?? "Failed to record payment");
+    }
+  }
+
+  // Split payments: parts record ONE AT A TIME, in order, each with a
+  // stable per-part idempotency key so a retried part cannot double
+  // record. On failure the run stops with the recorded count kept in
+  // splitProgress; the Record button retries only the unrecorded parts.
+  async function submitSplitPayment(
+    journey: JourneyWithDetails,
+    plan: SplitPlan,
+    resume?: { splitId: string; recorded: number }
+  ) {
+    setModalError(null);
+    setBoardBusy(true);
+    try {
+      // Same-plan resumes reuse the split id so part keys are stable;
+      // any different plan starts a fresh split.
+      let progress =
+        resume ??
+        (splitProgress &&
+        splitProgress.plan.totalCents === plan.totalCents &&
+        splitProgress.plan.parts.length === plan.parts.length
+          ? { splitId: splitProgress.splitId, recorded: splitProgress.recorded }
+          : { splitId: crypto.randomUUID(), recorded: 0 });
+
+      // Overpayment guard: the unrecorded remainder can never push total
+      // paid above the amount due (price + tax + charged fees).
+      const totalPaid = await fetchTotalPaid(journey.id);
+      const returnActions = await fetchJourneyReturnActions(
+        journey.id,
+        events
+      ).catch(() => []);
+      const dueCents =
+        (transitionDue?.journeyId === journey.id
+          ? transitionDue.dueCents
+          : null) ??
+        (await fetchJourneyAmountDueCents(journey.id)) ??
+        Math.round((journey.price ?? 0) * 100);
+      const remainingCents = Math.max(
+        0,
+        dueCents -
+          returnedCreditCents(returnActions) -
+          Math.round(totalPaid * 100)
+      );
+      const toRecordCents = plan.parts
+        .slice(progress.recorded)
+        .reduce((a, p) => a + p.amountCents, 0);
+      if (toRecordCents > remainingCents) {
+        setModalError(
+          `These payments add to $${(toRecordCents / 100).toFixed(2)} but only $${(
+            remainingCents / 100
+          ).toFixed(2)} is due. Lower the split total.`
+        );
+        return;
+      }
+
+      for (let i = progress.recorded; i < plan.parts.length; i++) {
+        const part = plan.parts[i];
+        const amount = part.amountCents / 100;
+        const outcome = splitOutcomeForMethod(part.method);
+        try {
+          const paymentEventId = await recordPaymentEvent({
+            journeyId: journey.id,
+            amount,
+            paymentMethod: part.method,
+            idempotencyKey: splitIdempotencyKey(progress.splitId, i),
+            outcome,
+            reference: part.reference || undefined,
+          });
+          progress = { ...progress, recorded: i + 1 };
+          setSplitProgress({ splitId: progress.splitId, plan, recorded: progress.recorded });
+          if (outcome !== "SUCCEEDED") {
+            // The event recorded; reconcile decides whether it counts.
+            // A SUCCEEDED reconcile resumes the remaining parts.
+            setPendingReconcile({ journey, paymentEventId, outcome });
+            setPendingTransition(null);
+            return;
+          }
+        } catch (e: any) {
+          const msg = e.message ?? "";
+          if (
+            msg.includes("below the required deposit") ||
+            msg.includes("below the approved minimum")
+          ) {
+            // The required-deposit check lands on the first part
+            // recorded; the exception path re-runs it with approval
+            // and the remaining parts resume after.
+            setPendingDepositException({
+              journey,
+              amount,
+              method: part.method,
+              splitIndex: i,
+            });
+            setPendingTransition(null);
+            setPendingFieldValues({});
+            return;
+          }
+          setModalError(
+            `Recorded ${i} of ${plan.parts.length} payments. Part ${
+              i + 1
+            } failed: ${msg || "payment failed"}. Record again to retry only the remaining parts - recorded parts are not charged twice.`
+          );
+          return;
+        }
+      }
+
+      setPendingTransition(null);
+      setPendingFieldValues({});
+      setSplitProgress(null);
+      await handleReassigned(journey.id);
+    } finally {
+      setBoardBusy(false);
     }
   }
 
@@ -2049,6 +2242,61 @@ function BoardContent() {
               )
             )}
             {(() => {
+              if (pendingTransition.transition.event !== "payment_completed") {
+                return null;
+              }
+              const paid = computeNetPaid(events);
+              const dueCents =
+                transitionDue?.journeyId === pendingTransition.journey.id
+                  ? transitionDue.dueCents
+                  : Math.round((pendingTransition.journey.price ?? 0) * 100);
+              const priceCents = Math.max(
+                0,
+                dueCents -
+                  (completionReturns?.journeyId === pendingTransition.journey.id
+                    ? returnedCreditCents(completionReturns.actions)
+                    : 0)
+              );
+              const balanceCents = Math.max(
+                0,
+                priceCents - Math.round(paid * 100)
+              );
+              // Nothing due: hide both helpers entirely.
+              if (balanceCents <= 0) return null;
+              return (
+                <div className="mb-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingFieldValues((prev) => ({
+                          ...prev,
+                          amount: (balanceCents / 100).toFixed(2),
+                        }))
+                      }
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Full balance (${(balanceCents / 100).toFixed(2)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSplitOpen((s) => !s)}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {splitOpen ? "Single payment" : "Split payment"}
+                    </button>
+                  </div>
+                  {splitOpen && (
+                    <SplitPaymentPlanner
+                      defaultTotalCents={balanceCents}
+                      methods={PAYMENT_METHOD_OPTIONS}
+                      onPlan={setSplitPlan}
+                    />
+                  )}
+                </div>
+              );
+            })()}
+            {(() => {
               if (pendingTransition.transition.event !== "delivery_completed") {
                 return null;
               }
@@ -2395,7 +2643,17 @@ function BoardContent() {
                   )}
                 </>
               ) : (
-                pendingTransition.transition.requiredFields?.map((field) => (
+                pendingTransition.transition.requiredFields?.map((field) => {
+                if (
+                  splitOpen &&
+                  pendingTransition.transition.event === "payment_completed" &&
+                  (field.name === "amount" || field.name === "payment_method")
+                ) {
+                  // The split planner replaces the single amount/method
+                  // pair - each part carries its own.
+                  return null;
+                }
+                return (
                 <div key={field.name}>
                   <label className="block text-sm font-medium text-slate-700">
                     {field.label}
@@ -2456,21 +2714,34 @@ function BoardContent() {
                     />
                   )}
                 </div>
-              ))
+                );
+              })
               )}
             </div>
             <div className="mt-4 flex gap-2">
               <button
-                onClick={() =>
+                onClick={() => {
+                  if (
+                    splitOpen &&
+                    pendingTransition.transition.event === "payment_completed"
+                  ) {
+                    if (splitPlan) {
+                      submitSplitPayment(pendingTransition.journey, splitPlan);
+                    }
+                    return;
+                  }
                   executeTransition(
                     pendingTransition.journey,
                     pendingTransition.transition,
                     pendingFieldValues,
                     completionIsOpen ? completionConfirmLines() : undefined
-                  )
-                }
+                  );
+                }}
                 disabled={
                   boardBusy ||
+                  (splitOpen &&
+                    pendingTransition.transition.event === "payment_completed" &&
+                    !splitPlan) ||
                   completionBlocksConfirm ||
                   (completionIsOpen && !completionReadsReady) ||
                   // An order with line items must send at least one unit;

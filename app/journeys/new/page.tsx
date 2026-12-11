@@ -16,6 +16,10 @@ import {
   type PaymentOutcome,
 } from "@/lib/journeys/queries";
 import { requestDepositException } from "@/lib/journeys/deposit";
+import SplitPaymentPlanner, {
+  type SplitPlan,
+} from "@/components/SplitPaymentPlanner";
+import { splitIdempotencyKey } from "@/lib/payments/split";
 import type { CreateJourneyInput } from "@/lib/journeys/queries";
 import ProductPicker, { type ProductSelection } from "@/components/ProductPicker";
 import { fetchProductAvailabilityByLocation, type LocationAvailability } from "@/lib/inventory/queries";
@@ -158,6 +162,21 @@ export default function NewJourneyPage() {
     method: string;
     requestId?: string;
     reason?: string;
+    error?: string;
+    // Split context: which part the exception covers; approval records
+    // that part with its split key and the remaining parts resume.
+    splitIndex?: number;
+  } | null>(null);
+  // Split payment state: the planner emits a validated plan; splitRun
+  // tracks a recording run (which journey, which parts are done) so a
+  // failed run retries only the unrecorded parts.
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitPlan, setSplitPlan] = useState<SplitPlan | null>(null);
+  const [splitRun, setSplitRun] = useState<{
+    journeyId: string;
+    splitId: string;
+    plan: SplitPlan;
+    recorded: number;
     error?: string;
   } | null>(null);
   const [step, setStep] = useState<0 | 1 | 2 | 3>(0);
@@ -510,14 +529,79 @@ export default function NewJourneyPage() {
 
   const canSubmitPurchase = useMemo(() => {
     const paid = parseFloat(purchase.paymentAmount);
-    return (
-      canSubmitQuote &&
-      total > 0 &&
+    const singleOk =
       paid > 0 &&
       purchase.paymentMethod &&
-      (paid >= total || purchase.followUpDueAt)
-    );
-  }, [canSubmitQuote, total, purchase]);
+      (paid >= total || !!purchase.followUpDueAt);
+    const splitOk =
+      !!splitPlan &&
+      splitPlan.parts.length >= 2 &&
+      (splitPlan.totalCents >= Math.round(total * 100) ||
+        !!purchase.followUpDueAt);
+    return canSubmitQuote && total > 0 && (splitOpen ? splitOk : singleOk);
+  }, [canSubmitQuote, total, purchase, splitOpen, splitPlan]);
+
+  // Split payments record ONE AT A TIME, in order, each with a stable
+  // per-part idempotency key - a retried part records exactly once.
+  // On failure the run stops; splitRun keeps the recorded count so a
+  // retry records only the remaining parts. The required-deposit check
+  // lands on the first part the server sees, so the exception dialog
+  // handles that part and the run resumes after approval.
+  async function recordSplit(
+    journeyId: string,
+    plan: SplitPlan,
+    splitId: string,
+    startAt: number
+  ): Promise<"done" | "stopped"> {
+    for (let i = startAt; i < plan.parts.length; i++) {
+      const part = plan.parts[i];
+      try {
+        const outcome = paymentOutcomeForMethod(part.method);
+        const paymentEventId = await recordPaymentEvent({
+          journeyId,
+          amount: part.amountCents / 100,
+          paymentMethod: part.method,
+          idempotencyKey: splitIdempotencyKey(splitId, i),
+          outcome,
+          followUpDueAt: i === 0 ? purchase.followUpDueAt || undefined : undefined,
+          reference: part.reference || undefined,
+        });
+        setSplitRun((prev) =>
+          prev ? { ...prev, recorded: i + 1, error: undefined } : prev
+        );
+        if (outcome !== "SUCCEEDED") {
+          setCreated({ journeyId, paymentEventId, outcome });
+          return "stopped";
+        }
+      } catch (e: any) {
+        const msg: string = e.message ?? "";
+        if (
+          msg.includes("below the required deposit") ||
+          msg.includes("below the approved minimum")
+        ) {
+          setPendingDepositException({
+            journeyId,
+            amount: part.amountCents / 100,
+            method: part.method,
+            splitIndex: i,
+          });
+          return "stopped";
+        }
+        setSplitRun((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: `Recorded ${i} of ${plan.parts.length} payments. Part ${
+                  i + 1
+                } failed: ${msg || "payment failed"}. Retry records only the remaining parts.`,
+              }
+            : prev
+        );
+        return "stopped";
+      }
+    }
+    return "done";
+  }
 
   // A line whose effective fulfillment is not Pickup never carries a
   // pickup location. Runs when the order-level choice flips so a stale
@@ -688,6 +772,27 @@ export default function NewJourneyPage() {
         return;
       }
 
+      if (splitOpen && splitPlan) {
+        // A brand-new order cannot overpay a split: the parts may never
+        // sum above the order total.
+        if (splitPlan.totalCents > Math.round(total * 100)) {
+          setError(
+            `The split adds to $${(splitPlan.totalCents / 100).toFixed(2)} but the order total is $${total.toFixed(2)}.`
+          );
+          return;
+        }
+        const splitId = crypto.randomUUID();
+        setSplitRun({ journeyId, splitId, plan: splitPlan, recorded: 0 });
+        const done = await recordSplit(journeyId, splitPlan, splitId, 0);
+        if (done === "done") {
+          router.push("/board");
+          return;
+        }
+        // A part failed, needs a deposit exception, or needs reconcile:
+        // splitRun keeps the recorded count for the retry/exception flow.
+        return;
+      }
+
       const paid = parseFloat(purchase.paymentAmount) || 0;
       const idempotencyKey = crypto.randomUUID();
       const outcome = paymentOutcomeForMethod(purchase.paymentMethod);
@@ -792,20 +897,50 @@ export default function NewJourneyPage() {
   async function recordPaymentWithException() {
     if (!pendingDepositException?.requestId) return;
     setSaving(true);
+    const splitIndex = pendingDepositException.splitIndex;
     try {
-      const idempotencyKey = crypto.randomUUID();
       const outcome = paymentOutcomeForMethod(pendingDepositException.method);
       const paymentEventId = await recordPaymentEvent({
         journeyId: pendingDepositException.journeyId,
         amount: pendingDepositException.amount,
         paymentMethod: pendingDepositException.method,
-        idempotencyKey,
+        // A split part keeps its stable key: approving the exception and
+        // recording is still the same part.
+        idempotencyKey:
+          splitIndex != null && splitRun
+            ? splitIdempotencyKey(splitRun.splitId, splitIndex)
+            : crypto.randomUUID(),
         outcome,
         followUpDueAt: purchase.followUpDueAt,
         depositApprovalId: pendingDepositException.requestId,
       });
 
       setPendingDepositException(null);
+
+      if (splitIndex != null && splitRun) {
+        // Approved part recorded; the rest of the split resumes.
+        if (outcome === "SUCCEEDED") {
+          setSplitRun((prev) =>
+            prev ? { ...prev, recorded: splitIndex + 1 } : prev
+          );
+          const done = await recordSplit(
+            splitRun.journeyId,
+            splitRun.plan,
+            splitRun.splitId,
+            splitIndex + 1
+          );
+          if (done === "done") {
+            router.push("/board");
+          }
+          return;
+        }
+        setCreated({
+          journeyId: pendingDepositException.journeyId,
+          paymentEventId,
+          outcome,
+        });
+        return;
+      }
 
       if (outcome === "SUCCEEDED") {
         router.push("/board");
@@ -1024,7 +1159,11 @@ export default function NewJourneyPage() {
   }
 
   const paid = parseFloat(purchase.paymentAmount) || 0;
-  const balance = total - paid;
+  // In split mode the deposit banner keys off the split total, which is
+  // what actually gets collected now.
+  const effectivePaid =
+    splitOpen && splitPlan ? splitPlan.totalCents / 100 : paid;
+  const balance = total - effectivePaid;
 
   return (
     <main className="min-h-screen bg-slate-50 p-8">
@@ -2021,6 +2160,67 @@ export default function NewJourneyPage() {
               <p className="text-slate-500">{lineItems.length} item(s)</p>
             </div>
 
+            {total > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPurchase((p) => ({
+                      ...p,
+                      paymentAmount: total.toFixed(2),
+                    }))
+                  }
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Full balance (${total.toFixed(2)})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSplitOpen((s) => !s)}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {splitOpen ? "Single payment" : "Split payment"}
+                </button>
+              </div>
+            )}
+
+            {splitOpen && (
+              <SplitPaymentPlanner
+                defaultTotalCents={Math.round(total * 100)}
+                methods={PAYMENT_METHODS}
+                onPlan={setSplitPlan}
+              />
+            )}
+
+            {splitRun?.error && (
+              <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                <p>{splitRun.error}</p>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={async () => {
+                    if (!splitRun) return;
+                    setSaving(true);
+                    try {
+                      const done = await recordSplit(
+                        splitRun.journeyId,
+                        splitRun.plan,
+                        splitRun.splitId,
+                        splitRun.recorded
+                      );
+                      if (done === "done") router.push("/board");
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                  className="mt-2 rounded-md bg-brand-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+                >
+                  Record remaining payments
+                </button>
+              </div>
+            )}
+
+            {!splitOpen && (
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700">Amount paid now</label>
@@ -2049,8 +2249,9 @@ export default function NewJourneyPage() {
                 </select>
               </div>
             </div>
+            )}
 
-            {paid > 0 && paid < total && (
+            {effectivePaid > 0 && effectivePaid < total && (
               <div className="rounded-md bg-amber-50 p-3 text-sm text-amber-700">
                 Balance due: <strong>${balance.toFixed(2)}</strong>. This is a deposit - the journey will land in Quoted. Set a follow-up date:
                 <input
@@ -2062,7 +2263,7 @@ export default function NewJourneyPage() {
               </div>
             )}
 
-            {paid > 0 && paid >= total && (
+            {effectivePaid > 0 && effectivePaid >= total && (
               <div className="rounded-md bg-green-50 p-3 text-sm text-green-700">
                 Paid in full. The journey will land in{" "}
                 {fulfillmentType === "pickup"
