@@ -74,8 +74,8 @@ check(
   /routeLocked && \([\s\S]*\/delivery\/day\?date=/.test(workspace)
 );
 check(
-  "banner renders the server message text",
-  /routeLock\?\.message/.test(workspace)
+  "banner renders the lock text",
+  /\{routeLockText\}/.test(workspace)
 );
 
 // ---- the lock read refetches when the panel refreshes ----

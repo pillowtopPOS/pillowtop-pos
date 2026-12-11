@@ -1587,6 +1587,19 @@ export default function JourneyWorkspace({
     };
   }, [journey.id, activityRefreshKey]);
   const routeLocked = routeLock?.locked === true;
+  // m205 wording: "booked for <date>" replaces the truck phrasing. Built locally so
+  // the banner reads the same before and after the 205 server reword
+  // ships; the date mirrors the server's Dy Mon FMDD, YYYY format.
+  const routeLockText = routeLock?.delivery_date
+    ? `This order is booked for ${new Date(
+        `${routeLock.delivery_date}T12:00:00`
+      ).toLocaleDateString("en-US", {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })} and the route is closed. It is locked until the truck is back. To change it, reopen the day on the Delivery page, or cancel the stop.`
+    : "This order is booked on a closed route. It is locked until the truck is back. To change it, reopen the day on the Delivery page, or cancel the stop.";
 
   // T3b-3b fetch discipline: one journey_refund_caps call, refetched
   // only when money can have moved - a new event (payment, refund,
@@ -2559,9 +2572,7 @@ export default function JourneyWorkspace({
       ? routeLocked
         ? [
             {
-              label:
-                routeLock?.message ??
-                "This order is on a truck and the route is closed.",
+              label: routeLockText,
               disabled: true,
               onSelect: () => {},
             },
@@ -2640,7 +2651,7 @@ export default function JourneyWorkspace({
             <div className="space-y-3 text-sm">
               {routeLocked && (
                 <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">
-                  {routeLock?.message}
+                  {routeLockText}
                   {routeLock?.delivery_date && (
                     <>
                       {" "}
@@ -2720,7 +2731,7 @@ export default function JourneyWorkspace({
                   .filter(
                     (t) =>
                       t.event !== "payment_completed" ||
-                      (paymentAllowed && !routeLocked)
+                      (paymentAllowed && !paymentSettled && !routeLocked)
                   )
                   .filter(
                     (t) => !(t.event === "trial_completed" && hasLiveExchange)
@@ -3351,7 +3362,7 @@ export default function JourneyWorkspace({
 
               <div className="mt-2 flex items-center justify-between">
                 <span>
-                  {orderLocked && lineItems.length > 0 && (
+                  {orderLocked && !routeLocked && lineItems.length > 0 && (
                     <span className="text-xs text-slate-500">
                       {journey.cancelled_at
                         ? "This journey was cancelled."
