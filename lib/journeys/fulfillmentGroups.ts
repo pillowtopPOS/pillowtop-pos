@@ -257,3 +257,19 @@ export function orderStaysOpenText(opts: {
   const group = effective(other, opts.orderFulfillment);
   return `Order stays open: ${group} items still to go`;
 }
+
+// What the rail's Fulfillment card renders as. Uniform line-level
+// effective fulfillment wins over the order-level field — legacy orders
+// (pre-S2 createJourney) can hold a stale order-level 'delivery' with
+// all-pickup lines; the rail must read the lines, not the stale field.
+// Mixed orders stay two-group; lineless orders fall back to order-level.
+export function railFulfillmentMode(
+  items: FulfillmentGroupLine[],
+  orderType: FulfillmentMethod
+): FulfillmentMethod | "mixed" {
+  const groups = fulfillmentGroups(items, orderType);
+  if (groups.hasPickupLine && groups.hasDeliveryLine) return "mixed";
+  if (groups.hasPickupLine) return "pickup";
+  if (groups.hasDeliveryLine) return "delivery";
+  return orderType;
+}

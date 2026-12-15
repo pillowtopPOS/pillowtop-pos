@@ -2489,7 +2489,12 @@ export default function NewJourneyPage() {
             {effectivePaid > 0 && effectivePaid >= total && (
               <div className="rounded-md bg-green-50 p-3 text-sm text-green-700">
                 Paid in full. The journey will land in{" "}
-                {fulfillmentType === "pickup"
+                {lineItems.length > 0 &&
+                lineItems.every(
+                  (it) =>
+                    (it.fulfillment_type_override ?? fulfillmentType) ===
+                    "pickup"
+                )
                   ? "Ready for Pickup"
                   : "Ready to Schedule"}
                 .

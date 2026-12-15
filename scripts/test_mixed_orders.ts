@@ -9,6 +9,7 @@ import {
   orderFulfillmentFromLines,
   orderStaysOpenText,
   pickupGroupStockReady,
+  railFulfillmentMode,
   type FulfillmentGroupLine,
   type FulfillmentMethod,
   type FulfillmentRequirementRow,
@@ -233,6 +234,34 @@ check("no note when the handover closes the order",
     byLine: {},
   }) === null);
 
+// ---- railFulfillmentMode ----
+check("rail mode: all-pickup overrides beat stale order-level delivery",
+  railFulfillmentMode(
+    [line("a", "pickup"), line("b", "pickup")], "delivery"
+  ) === "pickup");
+check("rail mode: all-delivery overrides beat stale order-level pickup",
+  railFulfillmentMode(
+    [line("a", "delivery"), line("b", "delivery")], "pickup"
+  ) === "delivery");
+check("rail mode: null overrides follow the order (order pickup)",
+  railFulfillmentMode(
+    [line("a"), line("b")], "pickup"
+  ) === "pickup");
+check("rail mode: mixed lines read mixed",
+  railFulfillmentMode(
+    [line("a", "pickup"), line("b")], "delivery"
+  ) === "mixed");
+check("rail mode: mixed via explicit delivery override reads mixed",
+  railFulfillmentMode(
+    [line("a", "pickup"), line("b", "delivery")], "pickup"
+  ) === "mixed");
+check("rail mode: lineless order falls back to order-level pickup",
+  railFulfillmentMode([], "pickup") === "pickup");
+check("rail mode: lineless order falls back to order-level delivery",
+  railFulfillmentMode([], "delivery") === "delivery");
+check("rail mode: single all-pickup order like SJ-MS00318 reads pickup",
+  railFulfillmentMode([line("a", "pickup", 1, "p1", "storeA")], "delivery") === "pickup");
+
 // ---- source checks ----
 const mig = readFileSync("supabase/migrations/206_mixed_orders.sql", "utf8");
 check("206 refuses stops on orders with no delivery-effective line",
@@ -259,7 +288,14 @@ check("panel pill and attention strip use the shared derivation",
   panel.includes("deriveFulfillmentDisplay({") &&
     panel.includes("attentionItems.push({ text: groupDisplay.label"));
 check("rail shows both groups from line-level reads",
-  panel.includes('groupDisplay.groups.hasPickupLine &&\n                    groupDisplay.groups.hasDeliveryLine\n                      ? "Pickup + Delivery"'));
+  panel.includes('railMode === "mixed"') &&
+    panel.includes('"Pickup + Delivery"'));
+check("rail header and select use the uniform line mode",
+  panel.includes('railMode === "pickup"') &&
+    panel.includes("railFulfillmentMode(lineItems, journey.fulfillment_type)"));
+check("rail add-items-as defaults to the uniform line type",
+  (panel.match(/addItemFulfillment \?\?[\s\S]{0,80}railMode === "mixed"/g) ?? [])
+    .length === 2);
 check("lock banner keeps pickup handover allowed",
   panel.includes("Pickup items can still be handed over."));
 check("Mark picked up path is not routeLocked-gated",
@@ -269,6 +305,24 @@ const queries = readFileSync("lib/journeys/queries.ts", "utf8");
 check("createJourney derives order fulfillment from the lines",
   queries.includes("orderFulfillmentFromLines({") &&
     queries.includes("fulfillment_type: orderFulfillment"));
+
+const mig207 = readFileSync("supabase/migrations/207_pickup_backfill.sql", "utf8");
+check("207 flips only all-pickup-effective delivery orders",
+  mig207.includes("set fulfillment_type = 'pickup'") &&
+    mig207.includes("sj.fulfillment_type = 'delivery'") &&
+    mig207.includes("coalesce(li.fulfillment_type_override, 'delivery') <> 'pickup'"));
+check("207 excludes moved orders (stop, handover, cancel, state)",
+  mig207.includes("ds.status = 'BOOKED'") &&
+    mig207.includes("journey_fulfillments") &&
+    mig207.includes("sj.cancelled_at is null") &&
+    mig207.includes("'Waiting for Inventory'"));
+check("207 ends with a remaining-candidates check row",
+  mig207.includes("remaining_backfill_candidates"));
+
+const checkout = readFileSync("app/journeys/new/page.tsx", "utf8");
+check("checkout paid-in-full copy honors all-pickup lines",
+  checkout.includes('"Ready for Pickup"') &&
+    /lineItems\.every\([\s\S]{0,140}===\s*"pickup"/.test(checkout));
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILURES`);
 process.exit(failures === 0 ? 0 : 1);

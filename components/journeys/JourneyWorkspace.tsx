@@ -135,7 +135,10 @@ import {
   lineStatusText,
   type CompletionButtonDecision,
 } from "@/lib/journeys/completion";
-import { deriveFulfillmentDisplay } from "@/lib/journeys/fulfillmentGroups";
+import {
+  deriveFulfillmentDisplay,
+  railFulfillmentMode,
+} from "@/lib/journeys/fulfillmentGroups";
 import {
   fetchTrialItemExceptions,
   mostUrgentEvaluation,
@@ -1311,6 +1314,12 @@ export default function JourneyWorkspace({
   );
   const displayState = groupDisplay.label;
 
+  // Uniform line-level fulfillment wins over a stale order-level field
+  // (pre-S2 orders like SJ-MS00318): 'pickup' renders the card exactly
+  // like an order-level pickup order, 'delivery' likewise, 'mixed' keeps
+  // the two-group display, and lineless orders fall back to order-level.
+  const railMode = railFulfillmentMode(lineItems, journey.fulfillment_type);
+
   // Completion permissions, fetched once per panel open (m149). The RPC
   // re-checks every rule on write; these only decide which control to
   // show so the panel never offers a button that cannot succeed.
@@ -2306,7 +2315,9 @@ export default function JourneyWorkspace({
       // location, so it collects at the order's store until the line's
       // pickup-location select sets one.
       const fulfillment = lineItemFulfillmentPayload({
-        explicitChoice: addItemFulfillment ?? journey.fulfillment_type,
+        explicitChoice:
+          addItemFulfillment ??
+          (railMode === "mixed" ? journey.fulfillment_type : railMode),
         pickupLocationId: null,
         orderFulfillment: journey.fulfillment_type,
       });
@@ -3347,7 +3358,12 @@ export default function JourneyWorkspace({
                       Add items as
                     </span>
                     <select
-                      value={addItemFulfillment ?? journey.fulfillment_type}
+                      value={
+                        addItemFulfillment ??
+                        (railMode === "mixed"
+                          ? journey.fulfillment_type
+                          : railMode)
+                      }
                       disabled={lineFulfillmentLocked}
                       onChange={(e) =>
                         setAddItemFulfillment(
@@ -3608,11 +3624,7 @@ export default function JourneyWorkspace({
                   ? `${completedVerb} ${shortDate(journey.delivered_at)}`
                   : scheduledDate
                   ? `Scheduled ${shortDate(scheduledDate)}`
-                  : journey.fulfillment_type === "pickup" &&
-                    !lineItems.some(
-                      (li) =>
-                        effectiveLineFulfillment(li, "pickup") === "delivery"
-                    )
+                  : railMode === "pickup"
                   ? totalHanded === 0
                     ? "Waiting for pickup"
                     : `${totalHanded} of ${totalUnits(lineItems)} picked up`
@@ -3625,7 +3637,11 @@ export default function JourneyWorkspace({
                 {canReassign && !orderLocked ? (
                   <span key="fulfillment-edit">
                     <select
-                      value={journey.fulfillment_type}
+                      value={
+                        railMode === "mixed"
+                          ? journey.fulfillment_type
+                          : railMode
+                      }
                       disabled={fulfillmentSaving}
                       onChange={(e) =>
                         submitFulfillmentChange(e.target.value as "delivery" | "pickup")
@@ -3640,10 +3656,9 @@ export default function JourneyWorkspace({
                   <span key="fulfillment-read">
                     {/* S2: mixed orders show both groups; the order-level
                         field alone would hide the pickup lines. */}
-                    {groupDisplay.groups.hasPickupLine &&
-                    groupDisplay.groups.hasDeliveryLine
+                    {railMode === "mixed"
                       ? "Pickup + Delivery"
-                      : groupDisplay.groups.hasPickupLine
+                      : railMode === "pickup"
                       ? "Pickup"
                       : "Delivery"}
                   </span>
