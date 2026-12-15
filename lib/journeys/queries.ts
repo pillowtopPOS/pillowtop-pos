@@ -7,6 +7,7 @@ import type { OpenTrialAction } from "./exchange";
 import { partitionWork } from "./exchange";
 import { hasPermission } from "@/lib/inventory/queries";
 import { isReturnedTrialItem } from "./returns";
+import { orderFulfillmentFromLines } from "./fulfillmentGroups";
 
 export type JourneyWithDetails = {
   id: string;
@@ -978,6 +979,167 @@ export async function fetchJourneysFulfillmentCounts(
   return out;
 }
 
+// S2 board bulk read: per-line handed-over counts plus the fulfillment
+// methods recorded, for many journeys in two queries. The derived
+// mixed-order labels ("Delivered, pickup items waiting") need both —
+// a total count alone cannot tell which group went out.
+export async function fetchJourneysFulfillmentGroups(
+  journeyIds: string[]
+): Promise<
+  Record<
+    string,
+    { byLine: Record<string, number>; fulfillmentMethods: string[] }
+  >
+> {
+  if (journeyIds.length === 0) return {};
+  const supabase = createClient();
+  const [{ data: units, error: unitsError }, { data: fulfillments, error: fulErr }] =
+    await Promise.all([
+      supabase
+        .from("journey_fulfillment_units")
+        .select("journey_id, line_item_id, fulfillment_id")
+        .in("journey_id", journeyIds),
+      supabase
+        .from("journey_fulfillments")
+        .select("id, journey_id, method")
+        .in("journey_id", journeyIds),
+    ]);
+  if (unitsError || fulErr) {
+    console.error("fetchJourneysFulfillmentGroups error", unitsError ?? fulErr);
+    return {};
+  }
+  const out: Record<
+    string,
+    { byLine: Record<string, number>; fulfillmentMethods: string[] }
+  > = {};
+  for (const f of (fulfillments ?? []) as {
+    id: string;
+    journey_id: string;
+    method: string;
+  }[]) {
+    const entry = out[f.journey_id] ?? { byLine: {}, fulfillmentMethods: [] };
+    entry.fulfillmentMethods.push(f.method);
+    out[f.journey_id] = entry;
+  }
+  for (const u of (units ?? []) as {
+    journey_id: string;
+    line_item_id: string;
+    fulfillment_id: string;
+  }[]) {
+    const entry = out[u.journey_id] ?? { byLine: {}, fulfillmentMethods: [] };
+    entry.byLine[u.line_item_id] = (entry.byLine[u.line_item_id] ?? 0) + 1;
+    out[u.journey_id] = entry;
+  }
+  return out;
+}
+
+// S2 board bulk read: the line rows the group derivation needs — id,
+// product, quantity, override and pickup location — for many journeys
+// in one query. Aggregated readers can't tell groups apart.
+export async function fetchJourneysLineItems(
+  journeyIds: string[]
+): Promise<
+  Record<
+    string,
+    {
+      id: string;
+      product_id: string | null;
+      quantity: number;
+      fulfillment_type_override: "delivery" | "pickup" | null;
+      pickup_location_id: string | null;
+    }[]
+  >
+> {
+  if (journeyIds.length === 0) return {};
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("journey_line_items")
+    .select(
+      "journey_id, id, product_id, quantity, fulfillment_type_override, pickup_location_id"
+    )
+    .in("journey_id", journeyIds);
+  if (error) {
+    console.error("fetchJourneysLineItems error", error);
+    return {};
+  }
+  const out: Record<
+    string,
+    {
+      id: string;
+      product_id: string | null;
+      quantity: number;
+      fulfillment_type_override: "delivery" | "pickup" | null;
+      pickup_location_id: string | null;
+    }[]
+  > = {};
+  for (const row of (data ?? []) as {
+    journey_id: string;
+    id: string;
+    product_id: string | null;
+    quantity: number;
+    fulfillment_type_override: "delivery" | "pickup" | null;
+    pickup_location_id: string | null;
+  }[]) {
+    const { journey_id, ...line } = row;
+    (out[journey_id] ??= []).push(line);
+  }
+  return out;
+}
+
+// S2 board bulk read: live inventory requirement rows (variant,
+// location, status, quantities) for many journeys — the pickup group's
+// stock-ready answer needs the location split, which the per-variant
+// status map cannot give.
+export async function fetchJourneysRequirements(
+  journeyIds: string[]
+): Promise<
+  Record<
+    string,
+    {
+      variant_id: string;
+      location_id: string;
+      status: string;
+      quantity_required: number;
+      quantity_fulfilled: number;
+    }[]
+  >
+> {
+  if (journeyIds.length === 0) return {};
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("journey_inventory_requirements")
+    .select(
+      "journey_id, variant_id, location_id, status, quantity_required, quantity_fulfilled"
+    )
+    .in("journey_id", journeyIds)
+    .in("status", ["pending", "ready"]);
+  if (error) {
+    console.error("fetchJourneysRequirements error", error);
+    return {};
+  }
+  const out: Record<
+    string,
+    {
+      variant_id: string;
+      location_id: string;
+      status: string;
+      quantity_required: number;
+      quantity_fulfilled: number;
+    }[]
+  > = {};
+  for (const row of (data ?? []) as {
+    journey_id: string;
+    variant_id: string;
+    location_id: string;
+    status: string;
+    quantity_required: number;
+    quantity_fulfilled: number;
+  }[]) {
+    (out[row.journey_id] ??= []).push(row);
+  }
+  return out;
+}
+
 // Board card helper: total line quantities for many journeys in one
 // read, plus the effective-method mix of each journey's lines (for the
 // "N of M picked up/delivered/items out" badge and the Pickup/Delivery
@@ -1483,6 +1645,14 @@ export async function createJourney(input: CreateJourneyInput): Promise<CreateJo
   const firstItem = input.lineItems[0];
   const firstProductId = firstItem?.productId ?? null;
 
+  // S2: the order-level type follows the lines when they agree — an
+  // all-pickup order writes 'pickup', all-delivery writes 'delivery';
+  // a mixed order keeps the form's select as the default group.
+  const orderFulfillment = orderFulfillmentFromLines({
+    requested: input.fulfillmentType ?? "delivery",
+    lines: input.lineItems,
+  });
+
   const { data: journey, error: journeyError } = await supabase
     .from("sleep_journeys")
     .insert({
@@ -1491,7 +1661,7 @@ export async function createJourney(input: CreateJourneyInput): Promise<CreateJo
       assigned_employee_id: input.assignedEmployeeId,
       product_id: firstProductId,
       product_summary: firstItem?.itemName ?? null,
-      fulfillment_type: input.fulfillmentType ?? "delivery",
+      fulfillment_type: orderFulfillment,
     })
     .select("id")
     .single();

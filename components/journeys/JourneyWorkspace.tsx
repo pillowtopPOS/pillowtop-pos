@@ -86,6 +86,7 @@ import {
   fetchJourneyTrialItemRows,
   type TrialItemStatusRow,
   fetchJourneyFulfillmentSummary,
+  fetchJourneysRequirements,
   totalUnits,
   type JourneyFulfillmentSummary,
   FOLLOW_UP_METHOD_LABELS,
@@ -131,10 +132,10 @@ import {
   completionDestination as completionDestinationFor,
   effectiveLineFulfillment,
   fulfillmentCountLabel,
-  isReadyForPickup,
   lineStatusText,
   type CompletionButtonDecision,
 } from "@/lib/journeys/completion";
+import { deriveFulfillmentDisplay } from "@/lib/journeys/fulfillmentGroups";
 import {
   fetchTrialItemExceptions,
   mostUrgentEvaluation,
@@ -793,6 +794,11 @@ export default function JourneyWorkspace({
   const [fulfillmentSummary, setFulfillmentSummary] =
     useState<JourneyFulfillmentSummary | null>(null);
   const [fulfillmentReadFailed, setFulfillmentReadFailed] = useState(false);
+  // S2: live requirement rows feed the pickup group's stock-ready flag
+  // in the shared group derivation (waiting-on-stock label).
+  const [reqRows, setReqRows] = useState<
+    { variant_id: string; location_id: string; status: string; quantity_required: number; quantity_fulfilled: number }[]
+  >([]);
   const pastQuoted =
     getStateIndex(journey.current_state) >= getStateIndex("Sold");
   const fulfillmentJourneyRef = useRef(journey.id);
@@ -814,6 +820,11 @@ export default function JourneyWorkspace({
       .catch(() => {
         if (alive) setFulfillmentReadFailed(true);
       });
+    fetchJourneysRequirements([journey.id])
+      .then((m) => {
+        if (alive) setReqRows(m[journey.id] ?? []);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -1278,22 +1289,27 @@ export default function JourneyWorkspace({
   // type); a pure-pickup order still waiting on units reads "Ready for
   // Pickup" in the header pill and the Current state cell. Stored data
   // is untouched.
-  const displayState = useMemo(() => {
-    const unitMeta = {
-      units: 0,
-      hasPickupLine: false,
-      hasDeliveryLine: false,
-    };
-    for (const li of lineItems) {
-      unitMeta.units += li.quantity ?? 0;
-      const eff = li.fulfillment_type_override ?? journey.fulfillment_type;
-      if (eff === "pickup") unitMeta.hasPickupLine = true;
-      if (eff === "delivery") unitMeta.hasDeliveryLine = true;
-    }
-    return isReadyForPickup(journey, unitMeta, totalHanded)
-      ? "Ready for Pickup"
-      : journey.current_state;
-  }, [lineItems, journey, totalHanded]);
+  // S2: the header pill / Current state cell read the same shared
+  // mixed-order derivation the board column uses — stored state except
+  // for the derived labels ("Ready for Pickup", "Delivered, pickup
+  // items waiting[ on stock]").
+  const groupDisplay = useMemo(
+    () =>
+      deriveFulfillmentDisplay({
+        journey: {
+          cancelled_at: journey.cancelled_at,
+          current_state: journey.current_state,
+          store_id: journey.store_id,
+          fulfillment_type: journey.fulfillment_type,
+        },
+        items: lineItems,
+        byLine: fulfillmentSummary?.byLine,
+        fulfillments: fulfillmentSummary?.fulfillments,
+        requirements: reqRows,
+      }),
+    [lineItems, journey, fulfillmentSummary, reqRows]
+  );
+  const displayState = groupDisplay.label;
 
   // Completion permissions, fetched once per panel open (m149). The RPC
   // re-checks every rule on write; these only decide which control to
@@ -2419,6 +2435,11 @@ export default function JourneyWorkspace({
       )
     : null;
   const attentionItems: AttentionItem[] = [];
+  // S2: a derived mixed-order label ("Delivered, pickup items waiting",
+  // "Ready for Pickup") shows on the strip so it can never disagree
+  // with the pill — same shared derivation.
+  if (groupDisplay.label !== journey.current_state)
+    attentionItems.push({ text: groupDisplay.label, tone: "amber" });
   if (followUpOverdue) attentionItems.push({ text: "Follow-up overdue", tone: "red" });
   if (events.some((e) => e.outcome === "UNKNOWN"))
     attentionItems.push({ text: "Payment outcome unknown", tone: "red" });
@@ -2663,6 +2684,12 @@ export default function JourneyWorkspace({
                       </a>
                     </>
                   )}
+                  {/* S2: pickup handover stays allowed on a locked order —
+                      only money, edits, cancels, refunds and returns are
+                      locked. */}
+                  <p className="mt-1 text-xs font-normal">
+                    Pickup items can still be handed over.
+                  </p>
                 </div>
               )}
               {journey.inventory_ready_notified_at &&
@@ -3611,11 +3638,21 @@ export default function JourneyWorkspace({
                   </span>
                 ) : (
                   <span key="fulfillment-read">
-                    {journey.fulfillment_type === "pickup" ? "Pickup" : "Delivery"}
+                    {/* S2: mixed orders show both groups; the order-level
+                        field alone would hide the pickup lines. */}
+                    {groupDisplay.groups.hasPickupLine &&
+                    groupDisplay.groups.hasDeliveryLine
+                      ? "Pickup + Delivery"
+                      : groupDisplay.groups.hasPickupLine
+                      ? "Pickup"
+                      : "Delivery"}
                   </span>
                 )}
               </div>
-              {journey.fulfillment_type === "pickup" && journey.store && (
+              {(groupDisplay.groups.hasPickupLine ||
+                (!lineItemsLoaded &&
+                  journey.fulfillment_type === "pickup")) &&
+                journey.store && (
                 <p className="mt-0.5 text-xs text-slate-500">
                   {pickupCollectionLabel({
                     items: lineItems,
@@ -3627,12 +3664,16 @@ export default function JourneyWorkspace({
                   }) ?? `Pickup at ${journey.store.name}`}
                 </p>
               )}
-              {journey.fulfillment_type === "delivery" && customerAddress && (
+              {(groupDisplay.groups.hasDeliveryLine ||
+                (!lineItemsLoaded &&
+                  journey.fulfillment_type === "delivery")) &&
+                customerAddress && (
                 <p className="mt-0.5 text-xs text-slate-500">{customerAddress}</p>
               )}
               {pickupInfo != null &&
                 pickupInfo.units_remaining > 0 &&
-                !journey.cancelled_at && (
+                !journey.cancelled_at &&
+                groupDisplay.groups.hasPickupLine && (
                   <div className="mt-1.5 flex items-baseline justify-between gap-2 text-sm">
                     <span className="text-slate-700">
                       {pickupInfo.effective_date ? (
@@ -3662,6 +3703,12 @@ export default function JourneyWorkspace({
                     </button>
                   </div>
                 )}
+              {/* S2: the stop card exists only while a delivery line
+                  exists (or before lines load / on lineless orders, so
+                  legacy orders keep their card). */}
+              {(groupDisplay.groups.hasDeliveryLine ||
+                !lineItemsLoaded ||
+                lineItems.length === 0) && (
               <JourneyDelivery
                 journey={journey}
                 // Same path as every other panel action: refreshes the
@@ -3670,6 +3717,7 @@ export default function JourneyWorkspace({
                 onChanged={handlePanelRefresh}
                 openBookingSignal={openBookingSignal}
               />
+              )}
             </RailCard>
 
             <RailCard title="Ownership">

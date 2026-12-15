@@ -41,6 +41,9 @@ import {
   fetchJourneyLineItems,
   fetchJourneyFulfillmentSummary,
   fetchJourneysFulfillmentCounts,
+  fetchJourneysFulfillmentGroups,
+  fetchJourneysLineItems,
+  fetchJourneysRequirements,
   fetchJourneysLineItemQuantities,
   fetchReturnedTrialCounts,
   fetchJourneyRequirementStatuses,
@@ -137,7 +140,6 @@ import {
   effectiveLineFulfillment,
   fulfillmentCountLabel,
   fulfillmentMethodChip,
-  isReadyForPickup,
   linePickupLocationId,
   anyRequirementPending,
   completionClosesWithChoice,
@@ -156,6 +158,11 @@ import {
   originalPickupOutcomeForMethod,
   originalHandoverLocationDefault,
 } from "@/lib/journeys/completion";
+import {
+  deriveFulfillmentDisplay,
+  orderStaysOpenText,
+  type FulfillmentDisplay,
+} from "@/lib/journeys/fulfillmentGroups";
 import { effectiveShipTo, formatShipToLine } from "@/lib/customers/shipTo";
 import type { JourneyLineItem } from "@/lib/journeys/queries";
 import { hasPermission } from "@/lib/inventory/queries";
@@ -189,6 +196,19 @@ function BoardContent() {
   // the badge renders nothing rather than wrong numbers.
   const [fulfillmentCounts, setFulfillmentCounts] = useState<Record<string, number>>({});
   const [journeyUnitTotals, setJourneyUnitTotals] = useState<Record<string, { units: number; hasPickupLine: boolean; hasDeliveryLine: boolean }>>({});
+  // S2: per-line data the mixed-order column derivation needs — per-line
+  // handed-over counts, the methods recorded, line rows, and live
+  // requirement rows (pickup stock readiness). Empty maps read as
+  // "nothing handed / nothing required".
+  const [journeyFulfillmentGroups, setJourneyFulfillmentGroups] = useState<
+    Record<string, { byLine: Record<string, number>; fulfillmentMethods: string[] }>
+  >({});
+  const [journeyLineRows, setJourneyLineRows] = useState<
+    Record<string, { id: string; product_id: string | null; quantity: number; fulfillment_type_override: "delivery" | "pickup" | null; pickup_location_id: string | null }[]>
+  >({});
+  const [journeyRequirements, setJourneyRequirements] = useState<
+    Record<string, { variant_id: string; location_id: string; status: string; quantity_required: number; quantity_fulfilled: number }[]>
+  >({});
   // Slice 2b: closed-RETURNED vs total trial items per journey, for the
   // card's "returned" pill.
   const [returnedTrialCounts, setReturnedTrialCounts] = useState<
@@ -452,14 +472,20 @@ function BoardContent() {
     // out" badge and the trial-chip filter below. A failed read returns
     // an empty map, which shows no badges rather than wrong numbers.
     const ids = data.map((j) => j.id);
-    const [fulfillCounts, unitTotals, returnedCounts] = await Promise.all([
+    const [fulfillCounts, unitTotals, returnedCounts, groupData, lineRows, reqRows] = await Promise.all([
       fetchJourneysFulfillmentCounts(ids),
       fetchJourneysLineItemQuantities(data),
       fetchReturnedTrialCounts(ids),
+      fetchJourneysFulfillmentGroups(ids),
+      fetchJourneysLineItems(ids),
+      fetchJourneysRequirements(ids),
     ]);
     setFulfillmentCounts(fulfillCounts);
     setJourneyUnitTotals(unitTotals);
     setReturnedTrialCounts(returnedCounts);
+    setJourneyFulfillmentGroups(groupData);
+    setJourneyLineRows(lineRows);
+    setJourneyRequirements(reqRows);
 
     // Trial status comes from the evaluator (ST-4) — one batch call for
     // every journey sitting in the Sleep Trial column, plus any journey
@@ -607,7 +633,7 @@ function BoardContent() {
   // just this journey.
   async function refreshTrialBadgeData(journeyId: string) {
     const boardJourney = journeys.find((j) => j.id === journeyId);
-    const [countMap, evalMap, trialActions, fulfillMap, unitMap] =
+    const [countMap, evalMap, trialActions, fulfillMap, unitMap, groupMap, lineMap, reqMap] =
       await Promise.all([
         fetchReturnedTrialCounts([journeyId]),
         // Panel actions (protector override, trial-start correction, an
@@ -629,6 +655,10 @@ function BoardContent() {
         fetchJourneysLineItemQuantities(
           boardJourney ? [boardJourney] : []
         ),
+        // S2: the group derivation reads the same three bulk maps.
+        fetchJourneysFulfillmentGroups([journeyId]),
+        fetchJourneysLineItems([journeyId]),
+        fetchJourneysRequirements([journeyId]),
       ]);
     setReturnedTrialCounts((prev) => ({ ...prev, ...countMap }));
     // Missing keys mean zero (a fully un-handed journey returns no
@@ -647,6 +677,9 @@ function BoardContent() {
         },
       }));
     }
+    setJourneyFulfillmentGroups((prev) => ({ ...prev, [journeyId]: groupMap[journeyId] ?? { byLine: {}, fulfillmentMethods: [] } }));
+    setJourneyLineRows((prev) => ({ ...prev, [journeyId]: lineMap[journeyId] ?? [] }));
+    setJourneyRequirements((prev) => ({ ...prev, [journeyId]: reqMap[journeyId] ?? [] }));
     setOpenActions(trialActions);
     setTrialEvals((prev) => {
       const next = new Map(prev);
@@ -953,43 +986,58 @@ function BoardContent() {
   //   * units out < total units (pickup units remaining)
   // Pure-pickup journeys have no delivery units by definition, so the
   // two remaining-unit tests collapse to "something still waits".
-  const readyForPickupIds = useMemo(() => {
-    const ids = new Set<string>();
+  // S2: the card column comes from the shared mixed-order derivation —
+  // stored state except for the two derived cases: pure-pickup orders
+  // waiting on units go to "Ready for Pickup", and a mixed order whose
+  // delivery group is done but pickup items wait goes there too when the
+  // pickup stock is ready (or to "Waiting for Inventory" when it is not).
+  const cardDisplay = useMemo(() => {
+    const out = new Map<string, FulfillmentDisplay>();
     for (const j of boardJourneys) {
-      // The panel's header pill reads the same rule (isReadyForPickup in
-      // lib/journeys/completion.ts) so the two labels can never disagree.
-      if (
-        isReadyForPickup(
-          j,
-          journeyUnitTotals[j.id],
-          fulfillmentCounts[j.id] ?? 0
-        )
-      )
-        ids.add(j.id);
+      const groupData = journeyFulfillmentGroups[j.id];
+      out.set(
+        j.id,
+        deriveFulfillmentDisplay({
+          journey: {
+            cancelled_at: j.cancelled_at,
+            current_state: j.current_state,
+            store_id: j.store_id,
+            fulfillment_type: j.fulfillment_type,
+          },
+          items: journeyLineRows[j.id] ?? [],
+          byLine: groupData?.byLine,
+          fulfillments: (groupData?.fulfillmentMethods ?? []).map(
+            (method) => ({ method })
+          ),
+          requirements: journeyRequirements[j.id] ?? null,
+        })
+      );
     }
-    return ids;
-  }, [boardJourneys, journeyUnitTotals, fulfillmentCounts]);
+    return out;
+  }, [boardJourneys, journeyFulfillmentGroups, journeyLineRows, journeyRequirements]);
 
   const columns = useMemo(() => {
+    const columnOf = (j: JourneyWithDetails) =>
+      (cardDisplay.get(j.id)?.column ?? j.current_state) as BoardColumnState;
     const cols: { state: BoardColumnState; journeys: JourneyWithDetails[] }[] =
       BOARD_STATES.map((state) => ({
         state,
-        journeys: boardJourneys.filter(
-          (j) => j.current_state === state && !readyForPickupIds.has(j.id)
-        ),
+        journeys: boardJourneys.filter((j) => columnOf(j) === state),
       }));
     // Insert the derived column right after "Ready to Schedule".
     const readyIdx = cols.findIndex((c) => c.state === "Ready to Schedule");
     cols.splice(readyIdx < 0 ? cols.length : readyIdx + 1, 0, {
       state: "Ready for Pickup",
-      journeys: boardJourneys.filter((j) => readyForPickupIds.has(j.id)),
+      journeys: boardJourneys.filter(
+        (j) => columnOf(j) === "Ready for Pickup"
+      ),
     });
     // Hide the Sold column entirely when nothing lands there after the
     // active search and filters; the remaining columns fill the width.
     return cols.filter(
       (c) => c.state !== "Sold" || c.journeys.length > 0
     );
-  }, [boardJourneys, readyForPickupIds]);
+  }, [boardJourneys, cardDisplay]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
@@ -1910,6 +1958,17 @@ function BoardContent() {
           handed: completionHandover!.byLine,
         })
       : false;
+  // S2: name the group left behind — "Order stays open: delivery items
+  // still to go" — instead of the generic note.
+  const completionStaysOpenText =
+    completionHandoverLoaded && completionMethod
+      ? orderStaysOpenText({
+          orderFulfillment: pendingTransition.journey.fulfillment_type,
+          method: completionMethod,
+          items: completionHandover!.items,
+          byLine: completionHandover!.byLine,
+        })
+      : null;
   // Whether this Confirm closes the order, judged on the chosen
   // quantities. null while the reads are still landing.
   const completionClosesNow =
@@ -2078,6 +2137,7 @@ function BoardContent() {
                 journeyUnitTotals={journeyUnitTotals}
                 returnedTrialCounts={returnedTrialCounts}
                 returnChips={returnChipByJourney}
+                cardDisplay={cardDisplay}
                 onSelect={selectJourney}
               />
             ))}
@@ -2705,7 +2765,7 @@ function BoardContent() {
                   </ul>
                   {completionOthersStayOpen && (
                     <p className="mt-2 text-sm text-slate-600">
-                      {OTHER_ITEMS_STAY_OPEN_NOTE}
+                      {completionStaysOpenText ?? OTHER_ITEMS_STAY_OPEN_NOTE}
                     </p>
                   )}
                   {anyNotInStock && (
@@ -3266,6 +3326,7 @@ function Column({
   journeyUnitTotals,
   returnedTrialCounts,
   returnChips,
+  cardDisplay,
   onSelect,
 }: {
   state: BoardColumnState;
@@ -3279,6 +3340,7 @@ function Column({
   >;
   returnedTrialCounts: Record<string, { returned: number; total: number }>;
   returnChips: Map<string, { step: string | null }>;
+  cardDisplay?: Map<string, FulfillmentDisplay>;
   onSelect: (j: JourneyWithDetails) => void;
 }) {
   // The derived "Ready for Pickup" column stays droppable-registered so
@@ -3319,6 +3381,7 @@ function Column({
             unitMeta={journeyUnitTotals[j.id]}
             returnedCounts={returnedTrialCounts[j.id]}
             returnChip={returnChips.get(j.id)}
+            displayLabel={cardDisplay?.get(j.id)?.label}
             onSelect={onSelect}
           />
         ))}
@@ -3369,6 +3432,7 @@ function JourneyCard({
   unitMeta,
   returnedCounts,
   returnChip,
+  displayLabel,
   onSelect,
 }: {
   journey: JourneyWithDetails;
@@ -3378,6 +3442,7 @@ function JourneyCard({
   unitMeta?: { units: number; hasPickupLine: boolean; hasDeliveryLine: boolean };
   returnedCounts?: { returned: number; total: number };
   returnChip?: { step: string | null };
+  displayLabel?: string;
   onSelect: (j: JourneyWithDetails) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
@@ -3426,6 +3491,14 @@ function JourneyCard({
           <span className="inline-block rounded-full bg-indigo-100 px-1.5 py-px text-[10px] font-medium text-indigo-700">
             Exchange
           </span>
+        </p>
+      )}
+      {/* S2: derived mixed-order label ("Delivered, pickup items
+          waiting") — only shown when it differs from the stored state
+          the column already names. */}
+      {displayLabel && displayLabel !== journey.current_state && (
+        <p className="truncate text-[10px] font-medium leading-tight text-sky-700">
+          {displayLabel}
         </p>
       )}
       {returnChip && (
