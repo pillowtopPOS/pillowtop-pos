@@ -343,6 +343,45 @@ export default function NewJourneyPage() {
     !!selectedCustomer &&
     (selectedCustomer.street_address ?? "").trim() !== "";
 
+  // Echo-before-commit: the exact one-line address this order will use.
+  // New customer → the typed fields (saved as the primary at submit).
+  // Existing customer → the effective ship-to choice. Rendered on the
+  // final step above the submit button when any line delivers.
+  const orderAddressLine = (() => {
+    if (selectedCustomer && existingHasPrimary) {
+      if (shipToChoice === "saved") {
+        const saved = savedAddresses.find((a) => a.id === shipToAddressId);
+        return saved ? formatShipToLine(saved) : "";
+      }
+      if (shipToChoice === "new") {
+        return formatShipToLine({
+          street_address: shipToNew.street,
+          street_address_line_2: shipToNew.line2,
+          city: shipToNew.city,
+          state: shipToNew.state,
+          zip_code: shipToNew.zip,
+        });
+      }
+      return formatShipToLine({
+        street_address: selectedCustomer.street_address,
+        street_address_line_2: selectedCustomer.street_address_line_2,
+        city: selectedCustomer.city,
+        state: selectedCustomer.state,
+        zip_code: selectedCustomer.zip_code,
+      });
+    }
+    return formatShipToLine({
+      street_address: customer.streetAddress,
+      street_address_line_2: customer.streetAddressLine2,
+      city: customer.city,
+      state: customer.state,
+      zip_code: customer.zipCode,
+    });
+  })();
+  const hasAnyDeliveryLine = lineItems.some(
+    (it) => (it.fulfillment_type_override ?? fulfillmentType) === "delivery"
+  );
+
   // Repeat-customer lookup: fires 400ms after the rep stops typing when
   // the phone is a full 10 digits, the email has an @, or both names are
   // 2+ characters. Warn-only: it never gates Continue. Skipped while an
@@ -2264,6 +2303,14 @@ export default function NewJourneyPage() {
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
               />
             </div>
+            {hasAnyDeliveryLine && (
+              <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                Address on this order:{" "}
+                <span className="font-medium text-slate-900">
+                  {orderAddressLine || "No address on file"}
+                </span>
+              </p>
+            )}
             <div className="flex items-center justify-end gap-2">
               {shipToSubmitError &&
                 fulfillmentType === "delivery" &&
@@ -2502,6 +2549,14 @@ export default function NewJourneyPage() {
             )}
 
             </div>
+            {hasAnyDeliveryLine && (
+              <p className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+                Address on this order:{" "}
+                <span className="font-medium text-slate-900">
+                  {orderAddressLine || "No address on file"}
+                </span>
+              </p>
+            )}
             <div className="mt-2 flex shrink-0 items-center justify-end gap-2 border-t border-slate-100 pt-4">
               {shipToSubmitError &&
                 fulfillmentType === "delivery" &&

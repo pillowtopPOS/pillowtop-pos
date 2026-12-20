@@ -79,6 +79,26 @@ function addressKey(street: string, line2: string, city: string, state: string, 
     .join("|");
 }
 
+// Suggestions may only open while the street input is focused — a
+// response that lands after the user moved to another field must never
+// pop a list over it. Exported for unit tests.
+export function shouldOpenSuggestions(focused: boolean, hasResponse: boolean): boolean {
+  return focused && hasResponse;
+}
+
+// The visible note after a suggestion fill replaces the typed values.
+// Exported for unit tests.
+export function suggestionPickNote(parts: AddressFillParts): string {
+  const cityStateZip = [
+    parts.city,
+    [parts.state, parts.zip].filter((p) => p && p.trim()).join(" ") || null,
+  ]
+    .filter((p) => p && p.trim())
+    .join(", ");
+  const line = [parts.street, cityStateZip].filter((p) => p && p.trim()).join(", ");
+  return `Filled from suggestion: ${line}. Check it.`;
+}
+
 export default function AddressFinder({
   value,
   onChange,
@@ -98,6 +118,14 @@ export default function AddressFinder({
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [note, setNote] = useState<{ status: string; message: string; key: string } | null>(null);
+  // After a suggestion fill: the visible "check it" note plus the exact
+  // pre-pick values so Undo can restore them. Hidden as soon as the
+  // fields differ from what the fill wrote (any edit, or the undo itself).
+  const [fillNote, setFillNote] = useState<{
+    text: string;
+    key: string;
+    restore: AddressFillParts;
+  } | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const tokenRef = useRef<string | null>(null);
@@ -115,6 +143,9 @@ export default function AddressFinder({
   // Latest field values for blur-triggered validation, which can fire
   // in the same tick the parent state was updated.
   const fieldsRef = useRef({ street: value, line2, city, state, zip });
+  // Whether the street input currently has focus. A ref (not state)
+  // because fetchSuggestions reads it inside a promise callback.
+  const focusedRef = useRef(false);
   valueRef.current = value;
   fieldsRef.current = { street: value, line2, city, state, zip };
 
@@ -168,7 +199,8 @@ export default function AddressFinder({
         }
         const list = data.suggestions as Suggestion[];
         setSuggestions(list);
-        setOpen(list.length > 0);
+        // Never pop the list over a field the user already moved to.
+        setOpen(shouldOpenSuggestions(focusedRef.current, list.length > 0));
         setActive(-1);
       })
       .catch(() => {
@@ -248,7 +280,26 @@ export default function AddressFinder({
         state: typeof data.state === "string" ? data.state : "",
         zip: typeof data.zip === "string" ? data.zip : "",
       };
+      // Capture the typed values before the fill overwrites them — the
+      // Undo button restores exactly these.
+      const restore: AddressFillParts = {
+        street: fieldsRef.current.street,
+        city: fieldsRef.current.city,
+        state: fieldsRef.current.state,
+        zip: fieldsRef.current.zip,
+      };
       onFill(parts);
+      setFillNote({
+        text: suggestionPickNote(parts),
+        key: addressKey(
+          parts.street,
+          fieldsRef.current.line2,
+          parts.city,
+          parts.state,
+          parts.zip
+        ),
+        restore,
+      });
       emitResolved({
         lat: typeof data.lat === "number" ? data.lat : null,
         lng: typeof data.lng === "number" ? data.lng : null,
@@ -298,14 +349,23 @@ export default function AddressFinder({
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={() => {
+            focusedRef.current = true;
             if (suggestions.length > 0) setOpen(true);
+          }}
+          onBlur={() => {
+            focusedRef.current = false;
+            setOpen(false);
           }}
           placeholder={placeholder}
           autoComplete="off"
           className={inputClassName}
         />
         {open && suggestions.length > 0 && (
-          <ul className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-md border border-slate-200 bg-white shadow-lg">
+          // In normal flow, never absolute: the list pushes the line-2 /
+          // city / state / zip inputs down instead of sitting on top of
+          // them (a click meant for a sibling field could silently pick a
+          // suggestion when it overlapped).
+          <ul className="mt-1 overflow-hidden rounded-md border border-slate-200 bg-white shadow-lg">
             {suggestions.map((s, i) => (
               <li key={s.placeId}>
                 <button
@@ -332,6 +392,23 @@ export default function AddressFinder({
         )}
       </div>
       {children}
+      {fillNote &&
+        fillNote.key === addressKey(value, line2, city, state, zip) && (
+          <p className="text-xs text-amber-700">
+            {fillNote.text}{" "}
+            <button
+              type="button"
+              className="font-medium underline"
+              onClick={() => {
+                // Restore exactly what was typed before the pick.
+                onFill(fillNote.restore);
+                setFillNote(null);
+              }}
+            >
+              Undo
+            </button>
+          </p>
+        )}
       {note &&
         note.status !== "UNAVAILABLE" &&
         note.key === addressKey(value, line2, city, state, zip) && (

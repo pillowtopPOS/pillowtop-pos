@@ -103,6 +103,9 @@ export default function DeliveryBookingModal({
   const [tomorrow, setTomorrow] = useState<string | null>(null);
   const [weekOffset, setWeekOffset] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  // Why a day cannot be picked — a silent no-op left testers unsure
+  // whether the click registered at all.
+  const [pickNote, setPickNote] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [addingSpot, setAddingSpot] = useState<string | null>(null);
@@ -239,7 +242,25 @@ export default function DeliveryBookingModal({
   }
 
   function pickDay(d: DeliveryCalendarDay) {
-    if (!selectable(d)) return;
+    // While a new week loads the old week's cards are still mounted —
+    // they are dimmed and must not answer clicks.
+    if (daysLoading) return;
+    if (!selectable(d)) {
+      const s = dayState(d);
+      setPickNote(
+        s === "full"
+          ? `${dayLabel(d.date)} is fully booked.`
+          : s === "none"
+          ? `${dayLabel(d.date)} has no trucks scheduled.`
+          : s === "past_cutoff"
+          ? `${dayLabel(d.date)} is past the booking cutoff.`
+          : s === "current"
+          ? `${dayLabel(d.date)} is the day already booked.`
+          : null
+      );
+      return;
+    }
+    setPickNote(null);
     setSelected(d.date);
     setError(null);
   }
@@ -406,7 +427,11 @@ export default function DeliveryBookingModal({
             )
           ) : (
             <>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+              <div
+                className={`grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 ${
+                  daysLoading ? "pointer-events-none opacity-50" : ""
+                }`}
+              >
                 {days.map((d) => {
                   const s = dayState(d);
                   const open = Math.max(0, d.capacity - d.booked_count);
@@ -566,6 +591,15 @@ export default function DeliveryBookingModal({
                 })}
               </div>
 
+              {pickNote && (
+                <p
+                  className="mt-3 text-sm text-amber-700"
+                  data-testid="delivery-day-note"
+                >
+                  {pickNote}
+                </p>
+              )}
+
               {daysLoading && days.length > 0 && (
                 <p className="mt-3 text-center text-xs text-slate-400">
                   Updating days…
@@ -616,7 +650,27 @@ export default function DeliveryBookingModal({
           )}
         </div>
 
-        {/* Fixed footer */}
+        {/* Fixed footer: the exact address this stop will use, echoed
+            right above the button so a wrong address cannot slip through
+            unseen. The missing-address warning stays. */}
+        <div className="shrink-0 border-t border-slate-100 px-5 py-3 sm:px-8">
+          {hasAddress ? (
+            <p
+              className="text-sm text-slate-700"
+              data-testid="delivery-book-address"
+            >
+              Address on this order:{" "}
+              <span className="font-semibold text-slate-900">
+                {deliveryAddress}
+              </span>
+            </p>
+          ) : (
+            <p className="text-sm font-medium text-amber-700">
+              No delivery address on file — add one before the delivery
+              day.
+            </p>
+          )}
+        </div>
         <div className="flex gap-2 border-t border-slate-100 px-5 py-4 sm:px-8">
           <button
             type="button"
@@ -636,9 +690,13 @@ export default function DeliveryBookingModal({
           >
             {submitting
               ? "Saving…"
-              : mode === "reschedule"
-                ? "Reschedule"
-                : "Book delivery"}
+              : selected
+                ? mode === "reschedule"
+                  ? `Move to ${dayLabel(selected)}`
+                  : `Book ${dayLabel(selected)}`
+                : mode === "reschedule"
+                  ? "Reschedule"
+                  : "Book delivery"}
           </button>
         </div>
       </div>
