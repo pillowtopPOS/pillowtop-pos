@@ -24,6 +24,7 @@ import {
 import { confirmedStamp } from "@/lib/delivery/availability";
 import { CONFIRMATION_CALLS_CHANGED_EVENT } from "@/lib/delivery/useConfirmationCallCount";
 import { timeStrToMinutes, windowLabel } from "@/lib/delivery/windows";
+import { deliveryRailMode } from "@/lib/journeys/fulfillmentGroups";
 import type { JourneyWithDetails } from "@/lib/journeys/queries";
 import { effectiveShipTo, formatShipToLine } from "@/lib/customers/shipTo";
 
@@ -88,12 +89,21 @@ export default function JourneyDelivery({
   journey,
   onChanged,
   openBookingSignal = false,
+  deliveryUnitsTotal = 0,
+  deliveryUnitsOut = 0,
+  deliveredOn = null,
 }: {
   journey: JourneyWithDetails;
   onChanged: () => void | Promise<void>;
   // True when the board URL carried ?book=1 (My Work handoff). Opens the
   // picker once, then clears the param so a refresh doesn't reopen it.
   openBookingSignal?: boolean;
+  // Delivery-effective group unit counts from the fulfillment summary.
+  // Once every unit is out the card shows "Delivered <date>" and offers
+  // no booking, reschedule, cancel or call actions.
+  deliveryUnitsTotal?: number;
+  deliveryUnitsOut?: number;
+  deliveredOn?: string | null;
 }) {
   const router = useRouter();
   const [delivery, setDelivery] = useState<JourneyDelivery | null>(null);
@@ -118,6 +128,10 @@ export default function JourneyDelivery({
     !journey.cancelled_at &&
     (journey.current_state === "Ready to Schedule" ||
       journey.current_state === "Scheduled");
+  // A fully handed-over delivery group ends the card's button lifecycle;
+  // only a static "Delivered" line remains.
+  const deliveryDone =
+    deliveryUnitsTotal > 0 && deliveryUnitsOut >= deliveryUnitsTotal;
 
   const refresh = useCallback(async () => {
     try {
@@ -242,16 +256,23 @@ export default function JourneyDelivery({
     }
     signalHandled.current = true;
     const canBook =
-      journey.current_state === "Ready to Schedule" ||
-      (journey.current_state === "Scheduled" && !delivery?.active_stop);
+      !deliveryDone &&
+      (journey.current_state === "Ready to Schedule" ||
+        (journey.current_state === "Scheduled" && !delivery?.active_stop));
     if (canBook) setBooking("book");
     router.replace(`/board?journey=${journey.id}`);
-  }, [openBookingSignal, show, loading, journey, delivery, router]);
+  }, [openBookingSignal, show, loading, journey, delivery, deliveryDone, router]);
 
   if (!show) return null;
 
   const stop = delivery?.active_stop ?? null;
   const latest = delivery?.history?.[0] ?? null;
+  const railMode = deliveryRailMode({
+    currentState: journey.current_state,
+    deliveryUnitsTotal,
+    deliveryUnitsOut,
+    hasBookedStop: !!stop,
+  });
   const confStamp = confirmedStamp(confRow?.last_call?.occurred_at);
   // Status line: Confirmed and the window-changed notice keep their
   // wording; every other logged outcome shows its real label plus the
@@ -293,7 +314,27 @@ export default function JourneyDelivery({
 
   return (
     <div className="mt-3 border-t border-slate-100 pt-3" data-testid="journey-delivery">
-      {!delivery ? (
+      {railMode === "delivered" ? (
+        <>
+          {/* The delivery group is fully out: a static line only — no
+              booking, reschedule, cancel or call buttons. */}
+          <p
+            className="text-sm font-semibold text-slate-900"
+            data-testid="delivery-done"
+          >
+            Delivered{deliveredOn ? `: ${dayLabel(deliveredOn)}` : ""}
+          </p>
+          <div className="mt-3">
+            <DeliveryContactPanel
+              journeyId={journey.id}
+              customerName={customerName}
+              customerPhone={journey.customer?.phone ?? null}
+              journeyNumber={journey.journey_number ?? null}
+              showLogButton={false}
+            />
+          </div>
+        </>
+      ) : !delivery ? (
         loading ? (
           <p className="text-xs text-slate-400">Loading delivery…</p>
         ) : (
@@ -316,7 +357,7 @@ export default function JourneyDelivery({
         )
       ) : (
         <>
-          {journey.current_state === "Scheduled" && stop && (
+          {railMode === "stop" && stop && (
             <div data-testid="delivery-active-stop">
               <p className="text-sm font-semibold text-slate-900">
                 Delivery: {dayLabel(stop.delivery_date)}
@@ -390,7 +431,7 @@ export default function JourneyDelivery({
             </div>
           )}
 
-          {journey.current_state === "Scheduled" && !stop && (
+          {railMode === "unbooked" && (
             <div data-testid="delivery-no-stop">
               <p className="text-sm font-semibold text-slate-900">
                 Not on the calendar
@@ -406,7 +447,7 @@ export default function JourneyDelivery({
             </div>
           )}
 
-          {journey.current_state === "Ready to Schedule" && (
+          {railMode === "book" && (
             <button
               type="button"
               data-testid="book-delivery-open"
@@ -425,7 +466,7 @@ export default function JourneyDelivery({
               customerName={customerName}
               customerPhone={journey.customer?.phone ?? null}
               journeyNumber={journey.journey_number ?? null}
-              showLogButton={journey.current_state === "Ready to Schedule"}
+              showLogButton={railMode === "book"}
             />
           </div>
 

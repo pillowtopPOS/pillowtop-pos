@@ -56,6 +56,50 @@ export function decideReadyAlert(
   return "hidden";
 }
 
+// Routes where the pop-up never renders at all: auth screens,
+// store-select, print views, the confirmation-call list (its own
+// workflow) and — S2c — the whole new-order wizard, where a sale is
+// in progress from the first item onward.
+export const READY_ALERT_HIDDEN_PATHS: readonly string[] = [
+  "/",
+  "/login",
+  "/logout",
+  "/store-select",
+  "/journeys/new",
+];
+
+export function isReadyAlertHiddenPath(
+  pathname: string | null | undefined
+): boolean {
+  if (pathname == null) return true;
+  if ((READY_ALERT_HIDDEN_PATHS as readonly string[]).includes(pathname)) {
+    return true;
+  }
+  if (pathname.startsWith("/journeys/new")) return true;
+  if (pathname.endsWith("/print")) return true;
+  if (pathname === "/delivery/calls" || pathname.startsWith("/delivery/calls/")) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a check that decided "show" may actually open the pop-up
+ * right now. A hidden route, another open dialog or an active text
+ * field all defer it — the snooze record is untouched, so the next
+ * scheduled check re-pops the alert instead of restarting it.
+ */
+export function shouldShowReadyPopup(opts: {
+  pathname: string | null;
+  anotherDialogOpen: boolean;
+  typingActive: boolean;
+  decision: "show" | "hidden";
+}): boolean {
+  if (isReadyAlertHiddenPath(opts.pathname)) return false;
+  if (opts.anotherDialogOpen || opts.typingActive) return false;
+  return opts.decision === "show";
+}
+
 export function readyAlertTitle(count: number): string {
   const c = Math.max(count, 0);
   return c === 1

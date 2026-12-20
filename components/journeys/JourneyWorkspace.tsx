@@ -137,6 +137,8 @@ import {
 } from "@/lib/journeys/completion";
 import {
   deriveFulfillmentDisplay,
+  groupCompletedOn,
+  groupFullyOut,
   pickupShortNoticeText,
   railFulfillmentMode,
 } from "@/lib/journeys/fulfillmentGroups";
@@ -3712,6 +3714,23 @@ export default function JourneyWorkspace({
                 customerAddress && (
                 <p className="mt-0.5 text-xs text-slate-500">{customerAddress}</p>
               )}
+              {/* Once the pickup group is fully handed over the rail
+                  reads "Picked up <date>" — no pickup actions remain. */}
+              {groupDisplay.groups.hasPickupLine &&
+                groupFullyOut(groupDisplay.groups.pickup) && (
+                  <p className="mt-1.5 text-sm text-slate-700">
+                    Picked up{" "}
+                    <span className="font-medium text-slate-900">
+                      {(() => {
+                        const d = groupCompletedOn(
+                          fulfillmentSummary?.fulfillments,
+                          "pickup"
+                        );
+                        return d ? weekdayShortDate(d) : "";
+                      })()}
+                    </span>
+                  </p>
+                )}
               {pickupInfo != null &&
                 pickupInfo.units_remaining > 0 &&
                 !journey.cancelled_at &&
@@ -3758,6 +3777,12 @@ export default function JourneyWorkspace({
                 // shows interactions logged from the delivery card.
                 onChanged={handlePanelRefresh}
                 openBookingSignal={openBookingSignal}
+                deliveryUnitsTotal={groupDisplay.groups.delivery.unitsTotal}
+                deliveryUnitsOut={groupDisplay.groups.delivery.unitsOut}
+                deliveredOn={groupCompletedOn(
+                  fulfillmentSummary?.fulfillments,
+                  "delivery"
+                )}
               />
               )}
             </RailCard>

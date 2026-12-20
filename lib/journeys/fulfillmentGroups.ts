@@ -380,3 +380,54 @@ export function railFulfillmentMode(
   if (groups.hasDeliveryLine) return "delivery";
   return orderType;
 }
+
+// Every unit in the group handed over. False for a zero-unit group so a
+// lineless legacy order is never read as "delivered" by this rule.
+export function groupFullyOut(group: FulfillmentGroup): boolean {
+  return group.unitsTotal > 0 && group.unitsOut >= group.unitsTotal;
+}
+
+// completed_on of the group's most recent handover. The fulfillment
+// summary lists records newest first, so the first method match wins.
+export function groupCompletedOn(
+  fulfillments:
+    | { method: "pickup" | "delivery"; completed_on: string }[]
+    | undefined,
+  method: "pickup" | "delivery"
+): string | null {
+  for (const f of fulfillments ?? []) {
+    if (f.method === method) return f.completed_on;
+  }
+  return null;
+}
+
+// What the rail's delivery card renders once it is mounted at all (the
+// component keeps its own order-type / cancelled gate for whether the
+// card exists). "delivered" wins over every button state: once the
+// delivery group is fully out there is nothing left to book, move or
+// cancel, no matter what state the order still sits in.
+export type DeliveryRailMode =
+  | "delivered"
+  | "stop"
+  | "unbooked"
+  | "book"
+  | "hidden";
+
+export function deliveryRailMode(opts: {
+  currentState: string;
+  deliveryUnitsTotal: number;
+  deliveryUnitsOut: number;
+  hasBookedStop: boolean;
+}): DeliveryRailMode {
+  if (
+    opts.deliveryUnitsTotal > 0 &&
+    opts.deliveryUnitsOut >= opts.deliveryUnitsTotal
+  ) {
+    return "delivered";
+  }
+  if (opts.currentState === "Scheduled") {
+    return opts.hasBookedStop ? "stop" : "unbooked";
+  }
+  if (opts.currentState === "Ready to Schedule") return "book";
+  return "hidden";
+}

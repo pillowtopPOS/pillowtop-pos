@@ -16,6 +16,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 const layerStack: symbol[] = [];
 
+// Broadcast whenever the layer count changes so overlays that must
+// yield to a newer dialog (the ready-to-schedule alert) can react
+// immediately instead of on their next poll.
+export const MODAL_LAYERS_CHANGED_EVENT = "modal-layers-changed";
+
+function emitLayersChanged() {
+  window.dispatchEvent(new Event(MODAL_LAYERS_CHANGED_EVENT));
+}
+
 /** How many Modal layers are currently mounted. */
 export function openModalCount(): number {
   return layerStack.length;
@@ -69,6 +78,7 @@ export default function Modal({
   useEffect(() => {
     const me = layer.current;
     layerStack.push(me);
+    emitLayersChanged();
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
       if (layerStack[layerStack.length - 1] !== me) return;
@@ -79,6 +89,7 @@ export default function Modal({
     return () => {
       const i = layerStack.indexOf(me);
       if (i >= 0) layerStack.splice(i, 1);
+      emitLayersChanged();
       document.removeEventListener("keydown", onKeyDown);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import Modal, { isAnyModalOpen, openModalCount } from "@/components/Modal";
+import Modal, {
+  isAnyModalOpen,
+  MODAL_LAYERS_CHANGED_EVENT,
+  openModalCount,
+} from "@/components/Modal";
 import { Truck } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -13,19 +17,20 @@ import {
 import {
   decideReadyAlert,
   groupReadyItems,
+  isReadyAlertHiddenPath,
   readyAlertStorageKey,
   readyAlertSupport,
   readyAlertTitle,
   readReadyAlertSuppression,
   READY_TO_SCHEDULE_CHANGED_EVENT,
   READY_VISIBLE_LIMIT,
+  shouldShowReadyPopup,
   waitingDaysTag,
   writeReadyAlertSuppression,
   type ReadyAlertState,
 } from "@/lib/delivery/readyAlert";
 import { describeError } from "@/lib/utils";
 
-const HIDE_PATHS = ["/", "/login", "/logout", "/store-select"];
 const FOCUS_THROTTLE_MS = 15_000;
 const POLL_MS = 60_000;
 const SNOOZE_MS = 15 * 60_000;
@@ -34,10 +39,13 @@ const SNOOZE_MS = 15 * 60_000;
 // open, any shared Modal (including CallAlert) counts as busy - the
 // two alerts never stack; while it IS open, only layers beyond its
 // own count, so the alert can still re-evaluate and auto-close.
-function isBusyUi(alertOpen: boolean): boolean {
+function modalBusyUi(alertOpen: boolean): boolean {
   if (typeof document === "undefined") return false;
-  const modalBusy = alertOpen ? openModalCount() > 1 : isAnyModalOpen();
-  if (modalBusy) return true;
+  return alertOpen ? openModalCount() > 1 : isAnyModalOpen();
+}
+
+function typingActiveUi(): boolean {
+  if (typeof document === "undefined") return false;
   const el = document.activeElement;
   if (el instanceof HTMLElement && el.isContentEditable) return true;
   return (
@@ -45,6 +53,10 @@ function isBusyUi(alertOpen: boolean): boolean {
     el instanceof HTMLTextAreaElement ||
     el instanceof HTMLSelectElement
   );
+}
+
+function isBusyUi(alertOpen: boolean): boolean {
+  return modalBusyUi(alertOpen) || typingActiveUi();
 }
 
 /**
@@ -70,14 +82,11 @@ export default function ReadyToScheduleAlert() {
   // so effects subscribe once instead of on every navigation.
   const hiddenPathRef = useRef(false);
   const storeIdRef = useRef<string | null>(null);
+  const pathnameRef = useRef<string | null>(null);
 
-  const hiddenPath =
-    pathname == null ||
-    HIDE_PATHS.includes(pathname) ||
-    pathname.endsWith("/print") ||
-    pathname === "/delivery/calls" ||
-    pathname.startsWith("/delivery/calls/");
+  const hiddenPath = isReadyAlertHiddenPath(pathname);
   hiddenPathRef.current = hiddenPath;
+  pathnameRef.current = pathname;
 
   // Session user id, fetched once and shared - runCheck awaits it so
   // suppression is never read without the user it belongs to. A null
@@ -109,7 +118,13 @@ export default function ReadyToScheduleAlert() {
       }
       // Never interrupt typing or talk over another modal (CallAlert
       // included); the next scheduled check retries once they are gone.
-      if (isBusyUi(openRef.current)) return;
+      // If a dialog opened on top of an already-open alert, drop the
+      // alert without writing a snooze so it re-pops when the screen
+      // is free again.
+      if (isBusyUi(openRef.current)) {
+        if (openRef.current && openModalCount() > 1) setOpen(false);
+        return;
+      }
       // A check started on one page can finish after navigation; the
       // path is re-verified after every await and right before the
       // pop-up is opened so it can never appear on a hidden route.
@@ -142,7 +157,17 @@ export default function ReadyToScheduleAlert() {
             : null
         );
         if (bailIfHidden()) return;
-        setOpen(decision === "show");
+        // A sale screen or dialog may have opened while the fetch was
+        // in flight; re-verify right before opening rather than only
+        // at the top of the check.
+        setOpen(
+          shouldShowReadyPopup({
+            pathname: pathnameRef.current,
+            anotherDialogOpen: modalBusyUi(openRef.current),
+            typingActive: typingActiveUi(),
+            decision,
+          })
+        );
       } catch (e) {
         // m199 not installed yet or RPC error: stay silent, one log
         // line per page load, nothing else breaks.
@@ -170,15 +195,28 @@ export default function ReadyToScheduleAlert() {
       lastCheckRef.current = Date.now();
       void runCheck(false);
     };
+    // A dialog opened over the alert or a blocked screen just freed
+    // up — react now rather than at the next 60s poll.
+    const onLayersChanged = () => {
+      if (openRef.current && openModalCount() > 1) {
+        setOpen(false);
+        return;
+      }
+      if (!openRef.current && openModalCount() === 0) {
+        void runCheck(true);
+      }
+    };
 
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener(READY_TO_SCHEDULE_CHANGED_EVENT, onChanged);
+    window.addEventListener(MODAL_LAYERS_CHANGED_EVENT, onLayersChanged);
     return () => {
       clearInterval(interval);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(READY_TO_SCHEDULE_CHANGED_EVENT, onChanged);
+      window.removeEventListener(MODAL_LAYERS_CHANGED_EVENT, onLayersChanged);
     };
   }, [runCheck, getUserId]);
 
