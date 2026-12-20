@@ -7,7 +7,11 @@ import type { OpenTrialAction } from "./exchange";
 import { partitionWork } from "./exchange";
 import { hasPermission } from "@/lib/inventory/queries";
 import { isReturnedTrialItem } from "./returns";
-import { orderFulfillmentFromLines } from "./fulfillmentGroups";
+import {
+  orderFulfillmentFromLines,
+  pickupShortOnly,
+  pickupShortNoticeText,
+} from "./fulfillmentGroups";
 
 export type JourneyWithDetails = {
   id: string;
@@ -1138,6 +1142,43 @@ export async function fetchJourneysRequirements(
     (out[row.journey_id] ??= []).push(row);
   }
   return out;
+}
+
+// S2b: the pickup-item-short notice text for one order — the panel and
+// the booking modal show the same line. Composes the shared helper with
+// the journey row, its line items, live requirements and store names.
+// null = nothing short (or a read failed; the notice is advisory so it
+// fails closed rather than claiming a shortage).
+export async function fetchPickupShortNotice(
+  journeyId: string
+): Promise<string | null> {
+  const supabase = createClient();
+  const [journeyRes, items, reqMap, stores] = await Promise.all([
+    supabase
+      .from("sleep_journeys")
+      .select("store_id, fulfillment_type")
+      .eq("id", journeyId)
+      .maybeSingle(),
+    fetchJourneyLineItems(journeyId),
+    fetchJourneysRequirements([journeyId]),
+    fetchStores(),
+  ]);
+  const journey = journeyRes.data as {
+    store_id: string;
+    fulfillment_type: "delivery" | "pickup";
+  } | null;
+  if (journeyRes.error || !journey) return null;
+  const shorts = pickupShortOnly({
+    items,
+    orderFulfillment: journey.fulfillment_type,
+    journeyStoreId: journey.store_id,
+    requirements: reqMap[journeyId] ?? [],
+  });
+  if (!shorts || shorts.length === 0) return null;
+  return pickupShortNoticeText(
+    shorts,
+    (loc) => stores.find((s) => s.id === loc)?.name ?? "the pickup store"
+  );
 }
 
 // Board card helper: total line quantities for many journeys in one

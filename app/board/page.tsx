@@ -3382,6 +3382,11 @@ function Column({
             returnedCounts={returnedTrialCounts[j.id]}
             returnChip={returnChips.get(j.id)}
             displayLabel={cardDisplay?.get(j.id)?.label}
+            pickupStockShort={
+              (cardDisplay?.get(j.id)?.column ?? j.current_state) ===
+                "Ready to Schedule" &&
+              (cardDisplay?.get(j.id)?.pickupShort?.length ?? 0) > 0
+            }
             onSelect={onSelect}
           />
         ))}
@@ -3433,6 +3438,7 @@ function JourneyCard({
   returnedCounts,
   returnChip,
   displayLabel,
+  pickupStockShort,
   onSelect,
 }: {
   journey: JourneyWithDetails;
@@ -3443,6 +3449,8 @@ function JourneyCard({
   returnedCounts?: { returned: number; total: number };
   returnChip?: { step: string | null };
   displayLabel?: string;
+  // S2b: a Ready-to-Schedule order whose only short item is pickup-side.
+  pickupStockShort?: boolean;
   onSelect: (j: JourneyWithDetails) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
@@ -3499,6 +3507,13 @@ function JourneyCard({
       {displayLabel && displayLabel !== journey.current_state && (
         <p className="truncate text-[10px] font-medium leading-tight text-sky-700">
           {displayLabel}
+        </p>
+      )}
+      {pickupStockShort && (
+        <p>
+          <span className="inline-block rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-medium text-amber-700">
+            Pickup item waiting on stock
+          </span>
         </p>
       )}
       {returnChip && (

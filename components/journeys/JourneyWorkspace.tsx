@@ -137,6 +137,7 @@ import {
 } from "@/lib/journeys/completion";
 import {
   deriveFulfillmentDisplay,
+  pickupShortNoticeText,
   railFulfillmentMode,
 } from "@/lib/journeys/fulfillmentGroups";
 import {
@@ -461,6 +462,7 @@ function JourneyStateSummaryBar({
   nextFollowUp,
   stateDetail,
   transferNote,
+  pickupShortNote,
   attentionItems,
   transitions,
   exchangeAwaitingPayment,
@@ -473,6 +475,8 @@ function JourneyStateSummaryBar({
   nextFollowUp: FollowUp | undefined;
   stateDetail: string | null;
   transferNote: { kind: "requested" | "scheduled" | "shipped"; text: string; requestId: string; destName?: string | null } | null;
+  // S2b: "… is out of stock at … The delivery can go ahead" notice.
+  pickupShortNote: string | null;
   attentionItems: AttentionItem[];
   transitions: { label: string; event: JourneyEventType }[];
   // EB-3a: an exchange child sitting in Quoted with a positive balance is
@@ -529,6 +533,11 @@ function JourneyStateSummaryBar({
                 </>
               )}
             </span>
+          </span>
+        )}
+        {pickupShortNote && (
+          <span className="mt-0.5 block text-xs font-semibold text-amber-700">
+            {pickupShortNote}
           </span>
         )}
       </SummaryCell>
@@ -1313,6 +1322,23 @@ export default function JourneyWorkspace({
     [lineItems, journey, fulfillmentSummary, reqRows]
   );
   const displayState = groupDisplay.label;
+
+  // S2b: on a mixed order a short pickup item no longer holds the
+  // delivery — say so next to the state (the board card shows the same
+  // fact as a "Pickup item waiting on stock" chip). Hidden until the
+  // requirement read lands; never shown on single-method orders.
+  const pickupShortNote = useMemo(() => {
+    if (
+      !groupDisplay.groups.hasDeliveryLine ||
+      !groupDisplay.groups.hasPickupLine
+    ) {
+      return null;
+    }
+    return pickupShortNoticeText(
+      groupDisplay.pickupShort ?? [],
+      (loc) => stores.find((s) => s.id === loc)?.name ?? "the pickup store"
+    );
+  }, [groupDisplay, stores]);
 
   // Uniform line-level fulfillment wins over a stale order-level field
   // (pre-S2 orders like SJ-MS00318): 'pickup' renders the card exactly
@@ -2664,6 +2690,7 @@ export default function JourneyWorkspace({
             nextFollowUp={nextFollowUp}
             stateDetail={stateDetail}
             transferNote={transferNote}
+            pickupShortNote={pickupShortNote}
             attentionItems={attentionItems}
             transitions={panelTransitions}
             exchangeAwaitingPayment={exchangeAwaitingPayment}

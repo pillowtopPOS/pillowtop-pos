@@ -12,6 +12,7 @@
 export type FulfillmentGroupLine = {
   id?: string;
   product_id?: string | null;
+  item_name?: string | null;
   quantity?: number;
   fulfillment_type_override?: "delivery" | "pickup" | null;
   pickup_location_id?: string | null;
@@ -123,6 +124,99 @@ export function pickupGroupStockReady(opts: {
   });
 }
 
+// S2b: whether every delivery-effective line that still has units is
+// backed by a 'ready' requirement at the delivery location — same rules
+// as pickupGroupStockReady, evaluated at the delivery effective location
+// (the store's assigned_warehouse_id ?? the store).
+export function deliveryGroupStockReady(opts: {
+  items: FulfillmentGroupLine[];
+  orderFulfillment: FulfillmentMethod;
+  deliveryLocationId: string;
+  byLine?: Record<string, number>;
+  requirements?: FulfillmentRequirementRow[] | null;
+}): boolean | null {
+  if (opts.requirements == null) return null;
+  const deliveryLines = opts.items.filter(
+    (i) =>
+      effective(i, opts.orderFulfillment) === "delivery" &&
+      lineRemaining(i, opts.byLine) > 0
+  );
+  if (deliveryLines.length === 0) return true;
+  return deliveryLines.every((line) => {
+    if (line.product_id == null) return true;
+    const req = opts.requirements!.find(
+      (r) =>
+        r.variant_id === line.product_id &&
+        r.location_id === opts.deliveryLocationId
+    );
+    if (!req) return true;
+    if (req.status !== "ready") return false;
+    const remainingOnReq =
+      (req.quantity_required ?? 0) - (req.quantity_fulfilled ?? 0);
+    return remainingOnReq >= lineRemaining(line, opts.byLine);
+  });
+}
+
+export type PickupShortItem = {
+  line: FulfillmentGroupLine;
+  // The pickup effective location the item is short at.
+  locationId: string;
+};
+
+// S2b: the pickup-effective lines whose remaining units their
+// requirement cannot cover — pending, or ready-but-under-reserved.
+// Mirrors pickupGroupStockReady's per-line test inverted: a line with no
+// live requirement row is not short. null = requirement data not loaded.
+export function pickupShortOnly(opts: {
+  items: FulfillmentGroupLine[];
+  orderFulfillment: FulfillmentMethod;
+  journeyStoreId: string;
+  byLine?: Record<string, number>;
+  requirements?: FulfillmentRequirementRow[] | null;
+}): PickupShortItem[] | null {
+  if (opts.requirements == null) return null;
+  const shorts: PickupShortItem[] = [];
+  for (const line of opts.items) {
+    if (effective(line, opts.orderFulfillment) !== "pickup") continue;
+    if (lineRemaining(line, opts.byLine) <= 0) continue;
+    if (line.product_id == null) continue;
+    const locationId = line.pickup_location_id ?? opts.journeyStoreId;
+    const req = opts.requirements.find(
+      (r) => r.variant_id === line.product_id && r.location_id === locationId
+    );
+    if (!req) continue;
+    const remainingOnReq =
+      (req.quantity_required ?? 0) - (req.quantity_fulfilled ?? 0);
+    if (
+      req.status !== "ready" ||
+      remainingOnReq < lineRemaining(line, opts.byLine)
+    ) {
+      shorts.push({ line, locationId });
+    }
+  }
+  return shorts;
+}
+
+// The one notice string the panel and the booking modal both show:
+// "<item> is out of stock at <store>. The delivery can go ahead;
+// <item> waits for pickup."
+export function pickupShortNoticeText(
+  shorts: PickupShortItem[],
+  storeName: (locationId: string) => string
+): string | null {
+  if (shorts.length === 0) return null;
+  const firstName = shorts[0].line.item_name ?? "A pickup item";
+  if (shorts.length === 1) {
+    return `${firstName} is out of stock at ${storeName(
+      shorts[0].locationId
+    )}. The delivery can go ahead; ${firstName} waits for pickup.`;
+  }
+  const stores = Array.from(
+    new Set(shorts.map((s) => storeName(s.locationId)))
+  ).join(", ");
+  return `${firstName} and ${shorts.length - 1} more are out of stock at ${stores}. The delivery can go ahead; they wait for pickup.`;
+}
+
 export type FulfillmentDisplay = {
   groups: FulfillmentGroups;
   // The board column id; equals the stored state except for the two
@@ -132,6 +226,9 @@ export type FulfillmentDisplay = {
   label: string;
   // Secondary "what is left" text, e.g. "delivery items to go".
   note: string | null;
+  // S2b: pickup-effective lines short on stock (null = requirements not
+  // loaded). The board chip and the panel notice read this.
+  pickupShort: PickupShortItem[] | null;
 };
 
 // The one derivation. Callers pass everything they already read; the
@@ -151,6 +248,13 @@ export function deriveFulfillmentDisplay(opts: {
   const { journey } = opts;
   const groups = fulfillmentGroups(opts.items, journey.fulfillment_type, opts.byLine);
   groups.pickup.stockReady = pickupGroupStockReady({
+    items: opts.items,
+    orderFulfillment: journey.fulfillment_type,
+    journeyStoreId: journey.store_id,
+    byLine: opts.byLine,
+    requirements: opts.requirements,
+  });
+  const pickupShort = pickupShortOnly({
     items: opts.items,
     orderFulfillment: journey.fulfillment_type,
     journeyStoreId: journey.store_id,
@@ -184,6 +288,7 @@ export function deriveFulfillmentDisplay(opts: {
         ? "Delivered, pickup items waiting"
         : "Delivered, pickup items waiting on stock",
       note: null,
+      pickupShort,
     };
   }
 
@@ -201,6 +306,7 @@ export function deriveFulfillmentDisplay(opts: {
       column: "Ready for Pickup",
       label: "Ready for Pickup",
       note: null,
+      pickupShort,
     };
   }
 
@@ -216,10 +322,11 @@ export function deriveFulfillmentDisplay(opts: {
       column: stored,
       label: stored,
       note: "delivery items to go",
+      pickupShort,
     };
   }
 
-  return { groups, column: stored, label: stored, note: null };
+  return { groups, column: stored, label: stored, note: null, pickupShort };
 }
 
 // Order-level fulfillment at creation: the lines decide when they agree

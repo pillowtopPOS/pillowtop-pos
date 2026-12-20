@@ -15,6 +15,7 @@ import {
   type DeliveryCalendarDay,
   type JourneyDelivery,
 } from "@/lib/delivery/queries";
+import { fetchPickupShortNotice } from "@/lib/journeys/queries";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = [
@@ -112,6 +113,9 @@ export default function DeliveryBookingModal({
   const [spotAddedFor, setSpotAddedFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [initFailed, setInitFailed] = useState(false);
+  // S2b: "… is out of stock at … The delivery can go ahead" notice,
+  // fetched alongside the modal load (advisory — never blocks booking).
+  const [pickupNotice, setPickupNotice] = useState<string | null>(null);
   const pageCache = useRef<Map<string, DeliveryCalendarDay[]>>(new Map());
   const loadSeq = useRef(0);
 
@@ -185,6 +189,18 @@ export default function DeliveryBookingModal({
   useEffect(() => {
     loadInitial();
   }, [loadInitial]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchPickupShortNotice(journeyId)
+      .then((n) => {
+        if (alive) setPickupNotice(n);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [journeyId]);
 
   // Load (or reuse the cached) page whenever the week changes.
   useEffect(() => {
@@ -654,6 +670,14 @@ export default function DeliveryBookingModal({
             right above the button so a wrong address cannot slip through
             unseen. The missing-address warning stays. */}
         <div className="shrink-0 border-t border-slate-100 px-5 py-3 sm:px-8">
+          {pickupNotice && (
+            <p
+              className="mb-1 text-sm font-medium text-amber-700"
+              data-testid="delivery-book-pickup-short"
+            >
+              {pickupNotice}
+            </p>
+          )}
           {hasAddress ? (
             <p
               className="text-sm text-slate-700"
