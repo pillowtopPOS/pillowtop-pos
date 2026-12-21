@@ -10,6 +10,7 @@ import {
   type DeliveryTruckInfo,
   type ArchivedDeliveryTruck,
 } from "@/lib/delivery/queries";
+import { truckSaveErrorText } from "@/lib/delivery/truckErrors";
 import { fetchStores } from "@/lib/journeys/queries";
 
 const WEEKDAY_NUMS = [1, 2, 3, 4, 5, 6, 7];
@@ -284,8 +285,9 @@ export default function TrucksPanel({
       setAddPattern([1, 2, 3, 4, 5, 6]);
       setShowAdd(false);
       onChanged();
-    } catch {
-      setAddError(SAVE_ERROR);
+    } catch (e) {
+      console.error("createDeliveryTruck failed", e);
+      setAddError(truckSaveErrorText(e, SAVE_ERROR));
     } finally {
       addInFlight.current = false;
       setAddSaving(false);
@@ -327,8 +329,9 @@ export default function TrucksPanel({
       });
       setEditingId(null);
       onChanged();
-    } catch {
-      setEditError(SAVE_ERROR);
+    } catch (e) {
+      console.error("updateDeliveryTruck failed", e);
+      setEditError(truckSaveErrorText(e, SAVE_ERROR));
     } finally {
       editInFlight.current = false;
       setEditSaving(false);
@@ -363,8 +366,9 @@ export default function TrucksPanel({
     try {
       await setTruckWeekdayPattern(truck.id, next);
       onChanged();
-    } catch {
-      setRowError(SAVE_ERROR);
+    } catch (e) {
+      console.error("setTruckWeekdayPattern failed", e);
+      setRowError(truckSaveErrorText(e, SAVE_ERROR));
     } finally {
       patternInFlight.current.delete(truck.id);
       setPatternSaving((prev) => {
@@ -384,8 +388,9 @@ export default function TrucksPanel({
       setConfirmArchiveId(null);
       setEditingId(null);
       onChanged();
-    } catch {
-      setRowError(SAVE_ERROR);
+    } catch (e) {
+      console.error("setDeliveryTruckArchived failed", e);
+      setRowError(truckSaveErrorText(e, SAVE_ERROR));
     } finally {
       setArchiveSaving(false);
     }
@@ -398,8 +403,9 @@ export default function TrucksPanel({
     try {
       await setDeliveryTruckArchived(truckId, false);
       onChanged();
-    } catch {
-      setRowError(SAVE_ERROR);
+    } catch (e) {
+      console.error("setDeliveryTruckArchived failed", e);
+      setRowError(truckSaveErrorText(e, SAVE_ERROR));
     } finally {
       setRestoreSaving((prev) => {
         const n = new Set(prev);
