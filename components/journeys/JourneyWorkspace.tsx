@@ -55,6 +55,7 @@ import {
   aggregateJurisdictions,
   autoCalcAttemptKey,
   clearAutoCalcAttempted,
+  eventContentSignal,
   eventsRefreshKey,
   hasAutoCalcAttempted,
   markAutoCalcAttempted,
@@ -666,6 +667,8 @@ export default function JourneyWorkspace({
   canAdjustRefund,
   currentEmployee,
   trialEvals,
+  initialEvals,
+  initialEvalsAt,
   onReassigned,
   onClose,
   onAction,
@@ -690,6 +693,12 @@ export default function JourneyWorkspace({
   canAdjustRefund: boolean;
   currentEmployee: Employee | null;
   trialEvals: SleepTrialEvaluation[];
+  // The Board's evaluate_sleep_trial_items result for this journey and
+  // when it ran — SleepTrialSection reuses it when <=60s old instead of
+  // re-running the RPC on panel mount. Undefined means the Board's map
+  // never covered this journey, so the section evaluates itself.
+  initialEvals?: SleepTrialEvaluation[];
+  initialEvalsAt?: number | null;
   onReassigned: (journeyId: string) => void | Promise<void>;
   onClose: () => void;
   onAction: (
@@ -745,6 +754,12 @@ export default function JourneyWorkspace({
   // re-run both reads below: events.length plus the newest event's id
   // changes on every insert.
   const eventSignal = `${events.length}:${events[events.length - 1]?.id ?? ""}`;
+  // Stronger signature for consumers that read mutable event fields:
+  // journey_events rows are edited in place (outcome flips, event_data
+  // patches), which length:lastId cannot see. Computed inline each
+  // render on purpose — keying a useMemo on the events array would
+  // defeat it, since the board hands a fresh array every render.
+  const eventContentSig = eventContentSignal(events);
   useEffect(() => {
     let alive = true;
     setLiveTrialStatuses(null);
@@ -1061,7 +1076,10 @@ export default function JourneyWorkspace({
     return () => {
       alive = false;
     };
-  }, [journey.id, events]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on
+    // eventContentSig: the array identity churns every render; a new
+    // event OR an in-place outcome/event_data edit refires the reads.
+  }, [journey.id, eventContentSig]);
 
   // Per-line returned counts and the order-level pill numbers. Only a
   // unit CLOSED as RETURNED counts; RETURN_IN_PROGRESS is shared with
@@ -1170,7 +1188,9 @@ export default function JourneyWorkspace({
     : 0;
   const refundablePayments = useMemo(
     () => refundablePaymentEvents(events),
-    [events]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- events is
+    // keyed by eventContentSig so an in-place outcome flip recomputes.
+    [eventContentSig]
   );
 
   // 162 hold rule: committed, un-refunded returns hold their owed refund
@@ -1190,7 +1210,9 @@ export default function JourneyWorkspace({
           ? linkedTotalCents
           : Math.max(0, allowedCredit)
       ),
-    [refundablePayments, events, linkedTotalCents, allowedCredit, pendingLinkReady]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- events is
+    // keyed by eventContentSig so an in-place outcome flip recomputes.
+    [refundablePayments, eventContentSig, linkedTotalCents, allowedCredit, pendingLinkReady]
   );
   const lockedRefundCents = pendingLinkReady
     ? linkedCapsModal({
@@ -2097,7 +2119,7 @@ export default function JourneyWorkspace({
     return () => {
       unitsCancelled = true;
     };
-  }, [journey.id, events]);
+  }, [journey.id, eventContentSig]);
 
   const availabilityContext = `${journey.store_id}|${journey.fulfillment_type}|${inventoryStoreId}`;
   const availabilityContextRef = useRef(availabilityContext);
@@ -2757,6 +2779,8 @@ export default function JourneyWorkspace({
                   onChanged={handlePanelRefresh}
                   followUps={followUps}
                   refreshKey={activityRefreshKey}
+                  initialEvals={initialEvals}
+                  initialEvalsAt={initialEvalsAt}
                   orderHasTax={
                     taxView?.snapshot != null &&
                     (taxView?.tax_total_cents ?? 0) > 0

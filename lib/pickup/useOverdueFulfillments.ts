@@ -1,18 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { fetchConfirmationStoreId } from "@/lib/delivery/queries";
 import {
   fetchOverdueFulfillments,
   type OverdueFulfillment,
 } from "@/lib/journeys/pickup";
+import { createPollGuard } from "@/lib/session/pollGuard";
 
 // Fired after a pickup date is set or a fulfillment completes so the
 // banner and badge refresh immediately instead of waiting for the poll.
 export const OVERDUE_FULFILLMENTS_CHANGED_EVENT =
   "overdue-fulfillments-changed";
 
-const FOCUS_THROTTLE_MS = 15_000;
 const POLL_MS = 5 * 60_000;
 
 export type OverdueFulfillmentsState = {
@@ -26,8 +26,9 @@ export type OverdueFulfillmentsState = {
  * and the sidebar badge. Store-scoped like the confirmation call count
  * but intentionally separate from it: the nag shows all day to everyone
  * at the active store, so it does NOT use the call-list permission or
- * cutoff gate. Refreshes on mount, on tab focus / visibility (15s
- * throttle), every 5 minutes, and immediately on
+ * cutoff gate. Refreshes on mount, on tab focus / visibility (20s
+ * min gap, paused while the tab is hidden), every 5 minutes, and
+ * immediately on
  * OVERDUE_FULFILLMENTS_CHANGED_EVENT. A failed fetch keeps the last
  * known list; the two banners can never hide or break each other.
  */
@@ -37,7 +38,6 @@ export function useOverdueFulfillments(): OverdueFulfillmentsState {
     count: 0,
     loading: true,
   });
-  const lastFetchRef = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -66,31 +66,26 @@ export function useOverdueFulfillments(): OverdueFulfillmentsState {
       }
     };
 
-    const fetchThrottled = () => {
-      if (Date.now() - lastFetchRef.current < FOCUS_THROTTLE_MS) return;
-      lastFetchRef.current = Date.now();
-      void fetchItems();
-    };
+    // One shared guard: no fetches while the tab is hidden, at most
+    // one per 20s across focus/visibility/poll triggers, and the
+    // CHANGED event (the user's own action) still refreshes right away.
+    const guard = createPollGuard(fetchItems);
 
     const onVisibility = () => {
-      if (document.visibilityState === "visible") fetchThrottled();
+      if (document.visibilityState === "visible") guard.onVisible();
     };
-    const onChanged = () => {
-      lastFetchRef.current = Date.now();
-      void fetchItems();
-    };
+    const onChanged = () => guard.force();
 
-    lastFetchRef.current = Date.now();
-    void fetchItems();
-    const interval = setInterval(fetchItems, POLL_MS);
-    window.addEventListener("focus", fetchThrottled);
+    guard.tick();
+    const interval = setInterval(guard.tick, POLL_MS);
+    window.addEventListener("focus", guard.tick);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener(OVERDUE_FULFILLMENTS_CHANGED_EVENT, onChanged);
 
     return () => {
       alive = false;
       clearInterval(interval);
-      window.removeEventListener("focus", fetchThrottled);
+      window.removeEventListener("focus", guard.tick);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(OVERDUE_FULFILLMENTS_CHANGED_EVENT, onChanged);
     };

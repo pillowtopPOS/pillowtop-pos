@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Modal, { isAnyModalOpen, openModalCount } from "@/components/Modal";
@@ -13,6 +13,7 @@ import {
   fetchDeliveryLastCallTime,
 } from "@/lib/delivery/queries";
 import { confirmationDayLabel } from "@/lib/delivery/calls";
+import { createPollGuard } from "@/lib/session/pollGuard";
 import {
   cutoffMinutes,
   zonedNow,
@@ -32,7 +33,6 @@ import { CONFIRMATION_CALLS_CHANGED_EVENT } from "@/lib/delivery/useConfirmation
 import { describeError } from "@/lib/utils";
 
 const HIDE_PATHS = ["/", "/login", "/logout", "/store-select"];
-const FOCUS_THROTTLE_MS = 15_000;
 const POLL_MS = 60_000;
 const SNOOZE_MS = 15 * 60_000;
 const LAST_CALL_TTL_MS = 5 * 60_000;
@@ -69,7 +69,6 @@ export default function CallAlert() {
   const [reminder, setReminder] = useState(false);
   const userIdRef = useRef<string | null>(null);
   const sessionRef = useRef<Promise<string | null> | null>(null);
-  const lastCheckRef = useRef(0);
   const missingLoggedRef = useRef(false);
   // Company timezone + last-call time with a short TTL, so a sign-in
   // or a settings change is picked up without a page reload. Results
@@ -165,13 +164,11 @@ export default function CallAlert() {
     return sessionRef.current;
   }, []);
 
+  // Timing lives in the shared poll guard (hidden-tab pause, 20s min
+  // gap) — runCheck itself always performs the check when invoked.
   const runCheck = useCallback(
-    async (throttled: boolean) => {
+    async () => {
       const now = Date.now();
-      if (throttled && now - lastCheckRef.current < FOCUS_THROTTLE_MS) {
-        return;
-      }
-      lastCheckRef.current = now;
       if (hiddenPathRef.current) {
         setOpen(false);
         return;
@@ -240,32 +237,36 @@ export default function CallAlert() {
     [suppressionFor, getUserId, getLastCallContext]
   );
 
+  // One shared guard: interval/focus/visibility triggers are skipped
+  // while the tab is hidden and at most one check runs per 20s; the
+  // CHANGED event and route/mount checks bypass the gap (force).
+  const runCheckRef = useRef(runCheck);
+  runCheckRef.current = runCheck;
+  const checkGuard = useMemo(
+    () => createPollGuard(() => runCheckRef.current()),
+    []
+  );
+
   useEffect(() => {
     void getUserId();
-    void runCheck(false);
+    checkGuard.force();
 
-    const onFocus = () => void runCheck(true);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") void runCheck(true);
+      if (document.visibilityState === "visible") checkGuard.onVisible();
     };
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") void runCheck(false);
-    }, POLL_MS);
-    const onChanged = () => {
-      lastCheckRef.current = Date.now();
-      void runCheck(false);
-    };
+    const interval = setInterval(checkGuard.tick, POLL_MS);
+    const onChanged = () => checkGuard.force();
 
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", checkGuard.tick);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener(CONFIRMATION_CALLS_CHANGED_EVENT, onChanged);
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", checkGuard.tick);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(CONFIRMATION_CALLS_CHANGED_EVENT, onChanged);
     };
-  }, [runCheck, getUserId, getLastCallContext]);
+  }, [runCheck, getUserId, getLastCallContext, checkGuard]);
 
   // Path changes re-evaluate immediately (e.g. navigating away from
   // /delivery/calls or onto a hidden route). The mount effect already
@@ -276,8 +277,8 @@ export default function CallAlert() {
       pathnameInitRef.current = false;
       return;
     }
-    void runCheck(false);
-  }, [pathname, runCheck]);
+    checkGuard.force();
+  }, [pathname, checkGuard]);
 
   const openCallRef = useRef<HTMLAnchorElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);

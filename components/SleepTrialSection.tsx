@@ -65,6 +65,7 @@ import type {
   FollowUp,
   JourneyWithDetails,
 } from "@/lib/journeys/queries";
+import { shouldReuseBoardEvals } from "@/lib/sleepTrial/boardEvals";
 import { activityShortDate } from "@/lib/journeys/activityLabels";
 import { localTodayISO } from "@/lib/dates";
 import {
@@ -220,6 +221,8 @@ export default function SleepTrialSection({
   followUps,
   refreshKey = 0,
   orderHasTax = false,
+  initialEvals,
+  initialEvalsAt,
 }: {
   journey: JourneyWithDetails;
   currentEmployee: Employee | null;
@@ -237,6 +240,12 @@ export default function SleepTrialSection({
   // start modal and the refund-owed line add a note that tax comes
   // back with the payout.
   orderHasTax?: boolean;
+  // The Board's evaluate_sleep_trial_items result for this journey and
+  // when it ran. Reused in load() when <=60s old so opening the panel
+  // does not re-run the RPC; undefined (Board never covered this
+  // journey) or stale both fall through to a fresh call.
+  initialEvals?: SleepTrialEvaluation[];
+  initialEvalsAt?: number | null;
 }) {
   const [concerns, setConcerns] = useState<SleepConcern[]>([]);
   const [issues, setIssues] = useState<SleepConcernIssue[]>([]);
@@ -252,6 +261,8 @@ export default function SleepTrialSection({
   // window after a handover shows a neutral line instead of the "no trial
   // items" message that used to flash before the evaluation returned.
   const [evals, setEvals] = useState<SleepTrialEvaluation[] | null>(null);
+  // Journey ids whose once-per-mount Board-evals slot is spent.
+  const initialEvalsConsumedRef = useRef(new Set<string>());
   const [expandedConcern, setExpandedConcern] = useState<string | null>(null);
   const [showConcernForm, setShowConcernForm] = useState(false);
   const [showEntryForm, setShowEntryForm] = useState<string | null>(null);
@@ -304,8 +315,25 @@ export default function SleepTrialSection({
   const hasTrial = journey.delivered_at != null || (evals?.length ?? 0) > 0;
 
   const load = async () => {
-    const evalMap = await evaluateSleepTrialItems([journey.id]);
-    setEvals(evalMap.get(journey.id) ?? []);
+    // Reuse the Board's evaluation ONLY on the first load for this
+    // journey.id — the once-per-mount slot is consumed immediately so
+    // every later call (refresh() after an action, a delivered_at
+    // re-run) evaluates live exactly as before.
+    const alreadyConsumed = initialEvalsConsumedRef.current.has(journey.id);
+    initialEvalsConsumedRef.current.add(journey.id);
+    if (
+      shouldReuseBoardEvals(
+        initialEvals,
+        initialEvalsAt,
+        Date.now(),
+        alreadyConsumed
+      )
+    ) {
+      setEvals(initialEvals ?? []);
+    } else {
+      const evalMap = await evaluateSleepTrialItems([journey.id]);
+      setEvals(evalMap.get(journey.id) ?? []);
+    }
     const [c, ex, corr, ct, iex, appr, pk, rappr, xinfo] = await Promise.all([
       fetchSleepConcerns(journey.id),
       fetchSleepTrialExceptions(journey.id),

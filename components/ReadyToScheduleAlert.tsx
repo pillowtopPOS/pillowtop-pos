@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Modal, {
@@ -14,6 +14,7 @@ import {
   fetchConfirmationStoreId,
   fetchReadyToScheduleAlert,
 } from "@/lib/delivery/queries";
+import { createPollGuard } from "@/lib/session/pollGuard";
 import {
   decideReadyAlert,
   groupReadyItems,
@@ -31,7 +32,6 @@ import {
 } from "@/lib/delivery/readyAlert";
 import { describeError } from "@/lib/utils";
 
-const FOCUS_THROTTLE_MS = 15_000;
 const POLL_MS = 60_000;
 const SNOOZE_MS = 15 * 60_000;
 
@@ -72,7 +72,6 @@ export default function ReadyToScheduleAlert() {
   const [state, setState] = useState<ReadyAlertState | null>(null);
   const userIdRef = useRef<string | null>(null);
   const sessionRef = useRef<Promise<string | null> | null>(null);
-  const lastCheckRef = useRef(0);
   const missingLoggedRef = useRef(false);
   // The alert's own open state, readable inside runCheck without a
   // stale closure (runCheck is created once).
@@ -105,13 +104,11 @@ export default function ReadyToScheduleAlert() {
     return sessionRef.current;
   }, []);
 
+  // Timing lives in the shared poll guard (hidden-tab pause, 20s min
+  // gap) — runCheck itself always performs the check when invoked.
   const runCheck = useCallback(
-    async (throttled: boolean) => {
+    async () => {
       const now = Date.now();
-      if (throttled && now - lastCheckRef.current < FOCUS_THROTTLE_MS) {
-        return;
-      }
-      lastCheckRef.current = now;
       if (hiddenPathRef.current) {
         setOpen(false);
         return;
@@ -180,21 +177,25 @@ export default function ReadyToScheduleAlert() {
     [getUserId]
   );
 
+  // One shared guard: interval/focus/visibility triggers are skipped
+  // while the tab is hidden and at most one check runs per 20s; the
+  // CHANGED event and route/mount checks bypass the gap (force).
+  const runCheckRef = useRef(runCheck);
+  runCheckRef.current = runCheck;
+  const checkGuard = useMemo(
+    () => createPollGuard(() => runCheckRef.current()),
+    []
+  );
+
   useEffect(() => {
     void getUserId();
-    void runCheck(false);
+    checkGuard.force();
 
-    const onFocus = () => void runCheck(true);
     const onVisibility = () => {
-      if (document.visibilityState === "visible") void runCheck(true);
+      if (document.visibilityState === "visible") checkGuard.onVisible();
     };
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") void runCheck(false);
-    }, POLL_MS);
-    const onChanged = () => {
-      lastCheckRef.current = Date.now();
-      void runCheck(false);
-    };
+    const interval = setInterval(checkGuard.tick, POLL_MS);
+    const onChanged = () => checkGuard.force();
     // A dialog opened over the alert or a blocked screen just freed
     // up — react now rather than at the next 60s poll.
     const onLayersChanged = () => {
@@ -203,22 +204,22 @@ export default function ReadyToScheduleAlert() {
         return;
       }
       if (!openRef.current && openModalCount() === 0) {
-        void runCheck(true);
+        checkGuard.tick();
       }
     };
 
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", checkGuard.tick);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener(READY_TO_SCHEDULE_CHANGED_EVENT, onChanged);
     window.addEventListener(MODAL_LAYERS_CHANGED_EVENT, onLayersChanged);
     return () => {
       clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", checkGuard.tick);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(READY_TO_SCHEDULE_CHANGED_EVENT, onChanged);
       window.removeEventListener(MODAL_LAYERS_CHANGED_EVENT, onLayersChanged);
     };
-  }, [runCheck, getUserId]);
+  }, [runCheck, getUserId, checkGuard]);
 
   // Path changes re-evaluate immediately. The mount effect already
   // ran the first check, so skip this effect's initial run.
@@ -228,8 +229,8 @@ export default function ReadyToScheduleAlert() {
       pathnameInitRef.current = false;
       return;
     }
-    void runCheck(false);
-  }, [pathname, runCheck]);
+    checkGuard.force();
+  }, [pathname, checkGuard]);
 
   const openListRef = useRef<HTMLAnchorElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);

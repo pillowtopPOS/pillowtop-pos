@@ -191,6 +191,22 @@ export function eventsRefreshKey(events: { id: string }[]): string {
   return `${events.length}:${events.length > 0 ? events[events.length - 1].id : ""}`;
 }
 
+// Stronger signature for consumers that read mutable event fields:
+// journey_events rows are edited in place (outcome flips UNKNOWN to a
+// confirmed value or VOIDED — migrations 022, 097, 162, 194, 204) and
+// event_data can be patched, neither of which changes length:lastId.
+// Key effects/memos that consume event content on this instead, so an
+// in-place edit refires them while a fresh array identity alone does
+// not. Computed inline each render — do NOT wrap in useMemo keyed on
+// the array (its identity churns every render).
+export function eventContentSignal(
+  events: { id: string; outcome: string | null; event_data: unknown }[]
+): string {
+  return events
+    .map((e) => `${e.id}:${e.outcome ?? ""}:${JSON.stringify(e.event_data ?? null)}`)
+    .join(",");
+}
+
 export function taxRowsEnabled(
   providerEnabled: boolean,
   hasSnapshot: boolean

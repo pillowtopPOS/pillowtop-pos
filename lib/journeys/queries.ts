@@ -958,6 +958,65 @@ export async function fetchJourneysFulfillmentCounts(
   return out;
 }
 
+// Board load dedup: ONE read of journey_fulfillment_units plus one of
+// journey_fulfillments feeding both the per-journey handed-over count
+// (old fetchJourneysFulfillmentCounts) and the per-line groups
+// (fetchJourneysFulfillmentGroups). The old helpers stay for
+// single-journey callers; the Board uses this so the unit rows are
+// fetched once. Identical derivation -> identical output.
+export async function fetchJourneysFulfillmentData(
+  journeyIds: string[]
+): Promise<{
+  counts: Record<string, number>;
+  groups: Record<
+    string,
+    { byLine: Record<string, number>; fulfillmentMethods: string[] }
+  >;
+}> {
+  const counts: Record<string, number> = {};
+  const groups: Record<
+    string,
+    { byLine: Record<string, number>; fulfillmentMethods: string[] }
+  > = {};
+  if (journeyIds.length === 0) return { counts, groups };
+  const supabase = createClient();
+  const [{ data: units, error: unitsError }, { data: fulfillments, error: fulErr }] =
+    await Promise.all([
+      supabase
+        .from("journey_fulfillment_units")
+        .select("journey_id, line_item_id, fulfillment_id")
+        .in("journey_id", journeyIds),
+      supabase
+        .from("journey_fulfillments")
+        .select("id, journey_id, method")
+        .in("journey_id", journeyIds),
+    ]);
+  if (unitsError || fulErr) {
+    console.error("fetchJourneysFulfillmentData error", unitsError ?? fulErr);
+    return { counts: {}, groups: {} };
+  }
+  for (const f of (fulfillments ?? []) as {
+    id: string;
+    journey_id: string;
+    method: string;
+  }[]) {
+    const entry = groups[f.journey_id] ?? { byLine: {}, fulfillmentMethods: [] };
+    entry.fulfillmentMethods.push(f.method);
+    groups[f.journey_id] = entry;
+  }
+  for (const u of (units ?? []) as {
+    journey_id: string;
+    line_item_id: string;
+    fulfillment_id: string;
+  }[]) {
+    counts[u.journey_id] = (counts[u.journey_id] ?? 0) + 1;
+    const entry = groups[u.journey_id] ?? { byLine: {}, fulfillmentMethods: [] };
+    entry.byLine[u.line_item_id] = (entry.byLine[u.line_item_id] ?? 0) + 1;
+    groups[u.journey_id] = entry;
+  }
+  return { counts, groups };
+}
+
 // S2 board bulk read: per-line handed-over counts plus the fulfillment
 // methods recorded, for many journeys in two queries. The derived
 // mixed-order labels ("Delivered, pickup items waiting") need both —
@@ -1161,6 +1220,41 @@ export async function fetchPickupShortNotice(
 // "N of M picked up/delivered/items out" badge and the Pickup/Delivery
 // chip). Missing journeys simply have no key; a failed read returns {}
 // so callers show no badge rather than wrong numbers.
+// Board load dedup: pure aggregation shared by fetchJourneysLineItemQuantities
+// and the Board, which derives the same numbers from the wider
+// fetchJourneysLineItems read (its columns are a superset) so
+// journey_line_items is fetched once per load.
+export function deriveJourneyLineItemQuantities(
+  journeys: { id: string; fulfillment_type: "delivery" | "pickup" | null }[],
+  rows: {
+    journey_id: string;
+    quantity: number;
+    fulfillment_type_override: "delivery" | "pickup" | null;
+  }[]
+): Record<
+  string,
+  { units: number; hasPickupLine: boolean; hasDeliveryLine: boolean }
+> {
+  const types = new Map(journeys.map((j) => [j.id, j.fulfillment_type]));
+  const out: Record<
+    string,
+    { units: number; hasPickupLine: boolean; hasDeliveryLine: boolean }
+  > = {};
+  for (const row of rows) {
+    const entry = out[row.journey_id] ?? {
+      units: 0,
+      hasPickupLine: false,
+      hasDeliveryLine: false,
+    };
+    entry.units += row.quantity ?? 0;
+    const effective = row.fulfillment_type_override ?? types.get(row.journey_id);
+    if (effective === "pickup") entry.hasPickupLine = true;
+    if (effective === "delivery") entry.hasDeliveryLine = true;
+    out[row.journey_id] = entry;
+  }
+  return out;
+}
+
 export async function fetchJourneysLineItemQuantities(
   journeys: { id: string; fulfillment_type: "delivery" | "pickup" | null }[]
 ): Promise<
@@ -1182,28 +1276,14 @@ export async function fetchJourneysLineItemQuantities(
     console.error("fetchJourneysLineItemQuantities error", error);
     return {};
   }
-  const types = new Map(journeys.map((j) => [j.id, j.fulfillment_type]));
-  const out: Record<
-    string,
-    { units: number; hasPickupLine: boolean; hasDeliveryLine: boolean }
-  > = {};
-  for (const row of (data ?? []) as {
-    journey_id: string;
-    quantity: number;
-    fulfillment_type_override: "delivery" | "pickup" | null;
-  }[]) {
-    const entry = out[row.journey_id] ?? {
-      units: 0,
-      hasPickupLine: false,
-      hasDeliveryLine: false,
-    };
-    entry.units += row.quantity ?? 0;
-    const effective = row.fulfillment_type_override ?? types.get(row.journey_id);
-    if (effective === "pickup") entry.hasPickupLine = true;
-    if (effective === "delivery") entry.hasDeliveryLine = true;
-    out[row.journey_id] = entry;
-  }
-  return out;
+  return deriveJourneyLineItemQuantities(
+    journeys,
+    (data ?? []) as {
+      journey_id: string;
+      quantity: number;
+      fulfillment_type_override: "delivery" | "pickup" | null;
+    }[]
+  );
 }
 
 // Total units on a line-item set; pairs with byLine counts for
@@ -1339,6 +1419,85 @@ export async function fetchJourneyTrialItemRows(
     return [];
   }
   return (data ?? []) as TrialItemStatusRow[];
+}
+
+// Board load dedup: ONE sleep_trial_items read feeding both
+// fetchReturnedTrialCounts (board journeys, non-VOIDED, close_reason)
+// and fetchLiveTrialItemStatuses (parked journey discovery + their
+// live items). The union filter covers both row sets:
+//   (journey_id IN boardIds AND status != VOIDED)
+//   OR (status IN exchange/return in progress — the parked set is
+//       global and inherently small).
+// Live statuses for a parked journey NOT on the board are a subset
+// (only its parked rows are in the read); board consumers only look up
+// board journeys, so nothing visible changes. The old helpers stay for
+// single-journey callers.
+export async function fetchBoardTrialItemData(
+  journeyIds: string[]
+): Promise<{
+  returnedCounts: Record<string, { returned: number; total: number }>;
+  liveStatuses: Map<string, string[]>;
+}> {
+  const returnedCounts: Record<string, { returned: number; total: number }> = {};
+  const liveStatuses = new Map<string, string[]>();
+  const board = new Set(journeyIds);
+  const supabase = createClient();
+  let query = supabase
+    .from("sleep_trial_items")
+    .select("journey_id, status, close_reason");
+  if (journeyIds.length === 0) {
+    query = query.in("status", [
+      "EXCHANGE_IN_PROGRESS",
+      "RETURN_IN_PROGRESS",
+    ]);
+  } else {
+    query = query.or(
+      `and(journey_id.in.(${journeyIds.join(",")}),status.neq.VOIDED),` +
+        `status.in.(EXCHANGE_IN_PROGRESS,RETURN_IN_PROGRESS)`
+    );
+  }
+  const { data, error } = await query;
+  if (error) {
+    console.error("fetchBoardTrialItemData error", error);
+    return { returnedCounts, liveStatuses };
+  }
+  const rows = (data ?? []) as {
+    journey_id: string;
+    status: string;
+    close_reason: string | null;
+  }[];
+  const parkedJourneys = new Set(
+    rows
+      .filter(
+        (r) =>
+          r.status === "EXCHANGE_IN_PROGRESS" ||
+          r.status === "RETURN_IN_PROGRESS"
+      )
+      .map((r) => r.journey_id)
+  );
+  for (const row of rows) {
+    if (board.has(row.journey_id) && row.status !== "VOIDED") {
+      const entry = returnedCounts[row.journey_id] ?? {
+        returned: 0,
+        total: 0,
+      };
+      entry.total += 1;
+      if (isReturnedTrialItem(row.status, row.close_reason)) {
+        entry.returned += 1;
+      }
+      returnedCounts[row.journey_id] = entry;
+    }
+    if (
+      parkedJourneys.has(row.journey_id) &&
+      row.status !== "CLOSED" &&
+      row.status !== "VOIDED"
+    ) {
+      const list = liveStatuses.get(row.journey_id) ?? [];
+      list.push(row.status);
+      liveStatuses.set(row.journey_id, list);
+    }
+  }
+  return { returnedCounts, liveStatuses };
 }
 
 /** Slice 2b board badge: units CLOSED as RETURNED and total non-VOIDED

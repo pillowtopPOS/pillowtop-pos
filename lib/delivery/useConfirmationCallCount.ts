@@ -13,13 +13,13 @@ import {
   type DeliveryCutoffContext,
 } from "./availability";
 import { shouldReuseCachedContext } from "./alert";
+import { createPollGuard } from "@/lib/session/pollGuard";
 
 // Fired by /delivery/calls after a call is logged so every badge
 // refreshes immediately instead of waiting for the next poll.
 export const CONFIRMATION_CALLS_CHANGED_EVENT =
   "delivery-confirmation-calls-changed";
 
-const FOCUS_THROTTLE_MS = 15_000;
 const POLL_MS = 5 * 60_000;
 const GATE_TTL_MS = 5 * 60_000;
 
@@ -39,8 +39,8 @@ const EMPTY: ConfirmationCallCount = { count: 0, date: null };
  * without delivery.log_confirmation_calls
  * or before the company cutoff (company timezone); with no cutoff
  * configured it stays hidden. Refreshes on mount, on tab focus /
- * visibility (15s throttle), every 5 minutes, and immediately on
- * CONFIRMATION_CALLS_CHANGED_EVENT.
+ * visibility (20s min gap, paused while the tab is hidden), every
+ * 5 minutes, and immediately on CONFIRMATION_CALLS_CHANGED_EVENT.
  */
 export function useConfirmationCallCount(): ConfirmationCallCount {
   const [state, setState] = useState<ConfirmationCallCount>(EMPTY);
@@ -50,7 +50,6 @@ export function useConfirmationCallCount(): ConfirmationCallCount {
     canLog: boolean;
     ctx: DeliveryCutoffContext | null;
   } | null>(null);
-  const lastFetchRef = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -121,31 +120,26 @@ export function useConfirmationCallCount(): ConfirmationCallCount {
       }
     };
 
-    const fetchThrottled = () => {
-      if (Date.now() - lastFetchRef.current < FOCUS_THROTTLE_MS) return;
-      lastFetchRef.current = Date.now();
-      void fetchCount();
-    };
+    // One shared guard: no fetches while the tab is hidden, at most
+    // one per 20s across focus/visibility/poll triggers, and the
+    // CHANGED event (the user's own action) still refreshes right away.
+    const guard = createPollGuard(fetchCount);
 
     const onVisibility = () => {
-      if (document.visibilityState === "visible") fetchThrottled();
+      if (document.visibilityState === "visible") guard.onVisible();
     };
-    const onChanged = () => {
-      lastFetchRef.current = Date.now();
-      void fetchCount();
-    };
+    const onChanged = () => guard.force();
 
-    lastFetchRef.current = Date.now();
-    void fetchCount();
-    const interval = setInterval(fetchCount, POLL_MS);
-    window.addEventListener("focus", fetchThrottled);
+    guard.tick();
+    const interval = setInterval(guard.tick, POLL_MS);
+    window.addEventListener("focus", guard.tick);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener(CONFIRMATION_CALLS_CHANGED_EVENT, onChanged);
 
     return () => {
       alive = false;
       clearInterval(interval);
-      window.removeEventListener("focus", fetchThrottled);
+      window.removeEventListener("focus", guard.tick);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener(CONFIRMATION_CALLS_CHANGED_EVENT, onChanged);
     };

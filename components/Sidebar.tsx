@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -29,6 +29,7 @@ import {
   type Employee,
   type Store,
 } from "@/lib/journeys/queries";
+import { createPollGuard } from "@/lib/session/pollGuard";
 import { useConfirmationCallCount } from "@/lib/delivery/useConfirmationCallCount";
 import { useOverdueFulfillments } from "@/lib/pickup/useOverdueFulfillments";
 import { hasPermission } from "@/lib/inventory/queries";
@@ -152,23 +153,31 @@ export default function Sidebar({
     };
   }, [hide, router]);
 
-  // Badge freshness: refetch on route change, on window focus, and every
-  // 30s while the tab is visible. The My Work page reports its rendered
-  // count via the "my-work-count" event so the badge always equals the list
-  // there.
+  // Badge freshness: refetch on route change, on window focus / return
+  // to a visible tab, and every 90s while the tab is visible. Every
+  // trigger goes through one poll guard — runs are skipped while the
+  // tab is hidden and at most one fetch fires per 20s no matter how
+  // many route changes or focus events stack up (the guard instance
+  // outlives this effect's pathname re-runs). The My Work page reports
+  // its rendered count via the "my-work-count" event so the badge
+  // always equals the list there.
+  const workCountGuard = useMemo(
+    () =>
+      createPollGuard(() =>
+        fetchMyWorkCount()
+          .then(setWorkCount)
+          .catch((e) => console.error("fetchMyWorkCount error", e))
+      ),
+    []
+  );
   useEffect(() => {
     if (hide) return;
 
     let interval: ReturnType<typeof setInterval> | null = null;
 
-    const refresh = () => {
-      fetchMyWorkCount()
-        .then(setWorkCount)
-        .catch((e) => console.error("fetchMyWorkCount error", e));
-    };
-
     const startTimer = () => {
-      if (interval == null) interval = setInterval(refresh, 30000);
+      if (interval == null)
+        interval = setInterval(workCountGuard.tick, 90_000);
     };
     const stopTimer = () => {
       if (interval != null) {
@@ -178,7 +187,7 @@ export default function Sidebar({
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        refresh();
+        workCountGuard.onVisible();
         startTimer();
       } else {
         stopTimer();
@@ -188,16 +197,17 @@ export default function Sidebar({
       const n = (e as CustomEvent<number>).detail;
       if (typeof n === "number") setWorkCount(n);
     };
+    const onFocus = () => workCountGuard.tick();
 
-    refresh();
+    workCountGuard.tick();
     if (document.visibilityState === "visible") startTimer();
-    window.addEventListener("focus", refresh);
+    window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("my-work-count", onMyWorkCount);
 
     return () => {
       stopTimer();
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("my-work-count", onMyWorkCount);
     };

@@ -42,9 +42,12 @@ import {
   fetchJourneyFulfillmentSummary,
   fetchJourneysFulfillmentCounts,
   fetchJourneysFulfillmentGroups,
+  fetchJourneysFulfillmentData,
   fetchJourneysLineItems,
   fetchJourneysRequirements,
   fetchJourneysLineItemQuantities,
+  fetchBoardTrialItemData,
+  deriveJourneyLineItemQuantities,
   fetchReturnedTrialCounts,
   fetchJourneyRequirementStatuses,
   fetchJourneyLiveTrialStatuses,
@@ -189,6 +192,12 @@ function BoardContent() {
   const [journeys, setJourneys] = useState<JourneyWithDetails[]>([]);
   const [trialEvals, setTrialEvals] = useState<
     Map<string, SleepTrialEvaluation[]>
+  >(new Map());
+  // Per-journey freshness of trialEvals — the order panel reuses a
+  // journey's evals when they are <=60s old. Keyed per journey because
+  // refreshTrialBadgeData re-evaluates one journey at a time.
+  const [trialEvalsAt, setTrialEvalsAt] = useState<
+    Map<string, number>
   >(new Map());
   const [unresolvedJourneyIds, setUnresolvedJourneyIds] = useState<Set<string>>(new Set());
   // Units already handed over and total units per board journey, from
@@ -467,23 +476,33 @@ function BoardContent() {
     );
     setJourneys(data);
 
-    // Slice 2a: one batched read each for handed-over units and total
-    // units on every journey on the board. Both feed the "N of M items
-    // out" badge and the trial-chip filter below. A failed read returns
-    // an empty map, which shows no badges rather than wrong numbers.
+    // Slice 2a: one merged read per table for every journey on the
+    // board — journey_fulfillment_units once (counts + groups),
+    // journey_line_items once (line rows + derived unit totals), and
+    // sleep_trial_items once (returned counts + live statuses). A
+    // failed read returns an empty map, which shows no badges rather
+    // than wrong numbers.
     const ids = data.map((j) => j.id);
-    const [fulfillCounts, unitTotals, returnedCounts, groupData, lineRows, reqRows] = await Promise.all([
-      fetchJourneysFulfillmentCounts(ids),
-      fetchJourneysLineItemQuantities(data),
-      fetchReturnedTrialCounts(ids),
-      fetchJourneysFulfillmentGroups(ids),
+    const [fulfillData, lineRows, trialItemData, reqRows] = await Promise.all([
+      fetchJourneysFulfillmentData(ids),
       fetchJourneysLineItems(ids),
+      fetchBoardTrialItemData(ids),
       fetchJourneysRequirements(ids),
     ]);
+    const fulfillCounts = fulfillData.counts;
     setFulfillmentCounts(fulfillCounts);
-    setJourneyUnitTotals(unitTotals);
-    setReturnedTrialCounts(returnedCounts);
-    setJourneyFulfillmentGroups(groupData);
+    setJourneyUnitTotals(
+      deriveJourneyLineItemQuantities(
+        data,
+        // fetchJourneysLineItems keys rows by journey_id and strips it
+        // from the row — re-attach it for the shared derivation.
+        Object.entries(lineRows).flatMap(([journeyId, rows]) =>
+          rows.map((row) => ({ journey_id: journeyId, ...row }))
+        )
+      )
+    );
+    setReturnedTrialCounts(trialItemData.returnedCounts);
+    setJourneyFulfillmentGroups(fulfillData.groups);
     setJourneyLineRows(lineRows);
     setJourneyRequirements(reqRows);
 
@@ -497,17 +516,23 @@ function BoardContent() {
             j.current_state === "Sleep Trial" || (fulfillCounts[j.id] ?? 0) > 0
         )
         .map((j) => j.id)
-    ).then(setTrialEvals);
+    ).then((map) => {
+      setTrialEvals(map);
+      // Every journey in the result was just evaluated — stamp each.
+      const at = Date.now();
+      setTrialEvalsAt(
+        new Map(Array.from(map.keys()).map((id) => [id, at]))
+      );
+    });
 
     const supabase = createClient();
-    const [{ data: unresolved }, trialItemStatuses, trialActions] =
+    const [{ data: unresolved }, trialActions] =
       await Promise.all([
         supabase
           .from("journey_events")
           .select("journey_id")
           .in("event_type", ["deposit_received", "payment_completed"])
           .eq("outcome", "UNKNOWN"),
-        fetchLiveTrialItemStatuses(),
         // 163: the committed-action worklist drives the hide rule (a
         // committed RETURN keeps its journey on the board) and the
         // violet Return-in-progress chip. One batched read, same
@@ -517,7 +542,7 @@ function BoardContent() {
     setUnresolvedJourneyIds(
       new Set((unresolved ?? []).map((e: { journey_id: string }) => e.journey_id))
     );
-    setLiveItemStatuses(trialItemStatuses);
+    setLiveItemStatuses(trialItemData.liveStatuses);
     setOpenActions(trialActions);
 
     if (!opts?.background) setLoading(false);
@@ -685,6 +710,14 @@ function BoardContent() {
       const next = new Map(prev);
       const evals = evalMap.get(journeyId) ?? [];
       if (evals.length > 0) next.set(journeyId, evals);
+      else next.delete(journeyId);
+      return next;
+    });
+    // Only this journey was re-evaluated — stamp (or clear, when its
+    // evals left the map) just its own freshness.
+    setTrialEvalsAt((prev) => {
+      const next = new Map(prev);
+      if (evalMap.get(journeyId)?.length) next.set(journeyId, Date.now());
       else next.delete(journeyId);
       return next;
     });
@@ -2223,6 +2256,11 @@ function BoardContent() {
           canAdjustRefund={canAdjustRefund}
           currentEmployee={currentEmployee}
           trialEvals={trialEvals.get(selectedJourney.id) ?? []}
+          // The order panel's SleepTrialSection reuses this journey's
+          // evals when they are <=60s old; undefined means the Board's
+          // map never covered it, so the section evaluates itself.
+          initialEvals={trialEvals.get(selectedJourney.id)}
+          initialEvalsAt={trialEvalsAt.get(selectedJourney.id)}
           onReassigned={handleReassigned}
           onClose={() => {
             refreshTrialBadgeData(selectedJourney.id);
