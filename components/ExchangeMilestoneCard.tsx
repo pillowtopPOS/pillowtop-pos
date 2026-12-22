@@ -50,6 +50,7 @@ import {
 } from "@/lib/journeys/refundCaps";
 import RecordRefundModal from "@/components/RecordRefundModal";
 import { createClient } from "@/lib/supabase/client";
+import { hasPermission } from "@/lib/inventory/queries";
 
 // EB-3b: the milestone card on the original journey's Sleep Trial section.
 // Every flag (can_cancel, can_record_refund, can_void_refund,
@@ -209,22 +210,22 @@ export default function ExchangeMilestoneCard({
     // render at all.
     const supabase = createClient();
     Promise.all([
-      supabase.rpc("has_permission", { p_key: "sleep_trial.start_exchange" }),
-      supabase.rpc("has_permission", { p_key: "sleep_trial.complete_exchange" }),
-      supabase.rpc("has_permission", { p_key: "payments.record_refund" }),
-      supabase.rpc("has_permission", { p_key: "payments.adjust_refund_amount" }),
-      supabase.rpc("has_permission", { p_key: "inventory.inspect_returns" }),
-      supabase.rpc("has_permission", { p_key: "orders.mark_fulfilled" }),
+      hasPermission("sleep_trial.start_exchange"),
+      hasPermission("sleep_trial.complete_exchange"),
+      hasPermission("payments.record_refund"),
+      hasPermission("payments.adjust_refund_amount"),
+      hasPermission("inventory.inspect_returns"),
+      hasPermission("orders.mark_fulfilled"),
       supabase.rpc("can_finalize_delivery"),
     ]).then(([a, b, c, d, e, f, g]) =>
       setCallerCan((prev) => ({
         ...prev,
-        startExchange: !!a.data,
-        completeExchange: !!b.data,
-        recordRefund: !!c.data,
-        adjustRefund: !!d.data,
-        inspectReturns: !!e.data,
-        markFulfilled: !!f.data,
+        startExchange: a,
+        completeExchange: b,
+        recordRefund: c,
+        adjustRefund: d,
+        inspectReturns: e,
+        markFulfilled: f,
         canFinalizeDelivery: !!g.data,
       }))
     );

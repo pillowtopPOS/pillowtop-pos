@@ -30,6 +30,7 @@ import {
 } from "@/lib/journeys/interactions";
 import { localTodayISO } from "@/lib/dates";
 import { createClient } from "@/lib/supabase/client";
+import { hasPermission } from "@/lib/inventory/queries";
 import { logDeliveryContact } from "@/lib/delivery/contacts";
 import {
   activityEventAuthor,
@@ -308,12 +309,9 @@ export default function JourneyActivity({
 
   useEffect(() => {
     let alive = true;
-    const supabase = createClient();
-    supabase
-      .rpc("has_permission", { p_key: "sleep_trial.reopen_action" })
-      .then(({ data }) => {
-        if (alive) setCanReopenAction(!!data);
-      });
+    hasPermission("sleep_trial.reopen_action").then((ok) => {
+      if (alive) setCanReopenAction(ok);
+    });
     fetchJourneyCompletedActions(journey.id)
       .then((a) => {
         if (alive) setCompletedActions(a);

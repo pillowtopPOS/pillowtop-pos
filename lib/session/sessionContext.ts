@@ -65,6 +65,11 @@ export type SessionContext = {
   // The row fields the delivery cutoff/last-call reads use; null when
   // the employee's home store cannot be resolved to a company.
   company: SessionCompany | null;
+  // The caller's whole permission set from rpc("get_my_permissions")
+  // (migration 214), keyed by permission key. Empty when the rpc failed
+  // (the resolution is then marked failed and gets the 3 s TTL) or the
+  // catalog is empty — callers fall back to rpc("has_permission").
+  permissions: Record<string, boolean>;
 };
 
 // Minimal client surface this module touches — loose enough for the
@@ -78,6 +83,10 @@ type SessionClient = {
     ): { data: { subscription: { unsubscribe(): void } } };
   };
   from(table: string): any;
+  rpc(
+    name: string,
+    args?: Record<string, unknown>
+  ): PromiseLike<{ data: any; error: any }>;
 };
 
 let clientFactory: () => SessionClient = () =>
@@ -148,6 +157,7 @@ function emptyContext(
     employees: [],
     stores: [],
     company: null,
+    permissions: {},
   };
 }
 
@@ -184,10 +194,12 @@ async function resolveContext(
       .catch(() => {});
   }
 
-  // One employees read serves both the caller's row and the full list.
-  const [storesRes, employeesRes] = await Promise.all([
+  // One employees read serves both the caller's row and the full list;
+  // one get_my_permissions rpc serves every hasPermission key.
+  const [storesRes, employeesRes, permsRes] = await Promise.all([
     read(client.from("stores").select(STORE_COLUMNS).order("name")),
     read(client.from("employees").select(EMPLOYEE_COLUMNS).order("name")),
+    read(client.rpc("get_my_permissions")),
   ]);
   const stores = (storesRes.data ?? []) as Store[];
   const employees = (employeesRes.data ?? []) as Employee[];
@@ -211,14 +223,36 @@ async function resolveContext(
     company = (c.data as SessionCompany | null) ?? null;
   }
 
-  const failed = storesRes.failed || employeesRes.failed || companyFailed;
+  const permissions: Record<string, boolean> = {};
+  if (!permsRes.failed) {
+    for (const row of (permsRes.data ?? []) as {
+      permission_key: string;
+      allowed: boolean;
+    }[]) {
+      permissions[row.permission_key] = row.allowed === true;
+    }
+  }
+
+  const failed =
+    storesRes.failed ||
+    employeesRes.failed ||
+    companyFailed ||
+    permsRes.failed;
   const ttlMs = failed
     ? TTL_ERROR_MS
     : employee
       ? TTL_OK_MS
       : TTL_NO_EMPLOYEE_MS;
   return {
-    value: { userId, activeStoreId, employee, employees, stores, company },
+    value: {
+      userId,
+      activeStoreId,
+      employee,
+      employees,
+      stores,
+      company,
+      permissions,
+    },
     ttlMs,
   };
 }
@@ -274,6 +308,30 @@ export async function getSessionContext(): Promise<SessionContext | null> {
   } finally {
     if (inflight?.promise === promise) inflight = null;
   }
+}
+
+/**
+ * One permission check. Answers from the context's cached map when the
+ * key is present; when it is not (unknown key, or the map is empty
+ * because get_my_permissions failed) falls back to the original single
+ * rpc("has_permission"). False on error, same as the old helper.
+ *
+ * The map only decides what the UI shows — the server still enforces
+ * every permission, so a stale map can never grant real access.
+ */
+export async function hasSessionPermission(key: string): Promise<boolean> {
+  const ctx = await getSessionContext().catch(() => null);
+  const cached = ctx?.permissions[key];
+  if (cached !== undefined) return cached;
+  const client = clientFactory();
+  const { data, error } = await client.rpc("has_permission", {
+    p_key: key,
+  });
+  if (error) {
+    console.error("has_permission error", error);
+    return false;
+  }
+  return data === true;
 }
 
 // --- Test hooks (scripts/test_session_context.ts) -----------------

@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { invalidateSessionContext } from "@/lib/session/sessionContext";
 
 // Mirrors migration 066 and spec Section 27. Keep order stable: this is the
 // row order of the "Who can do what" grid. inventory.reduce_below_committed
@@ -101,6 +102,7 @@ export async function setRolePermission(
     p_granted: granted,
   });
   if (error) throw new Error(error.message);
+  invalidateSessionContext();
 }
 
 export type PermissionGroup =

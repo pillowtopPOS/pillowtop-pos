@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { getSessionContext } from "@/lib/session/sessionContext";
 import type {
   SleepTrialDefinition,
   ValidationResult,
@@ -82,6 +83,9 @@ export async function fetchSleepTrialPolicy(): Promise<SleepTrialPolicyState | n
 // True/false from the permission registry; null when the RPC is missing
 // (migration 066 not applied) so callers can fall back to a role check.
 export async function fetchManagePolicyPermission(): Promise<boolean | null> {
+  const ctx = await getSessionContext().catch(() => null);
+  const cached = ctx?.permissions["sleep_trial.manage_policy"];
+  if (cached !== undefined) return cached;
   const supabase = createClient();
   const { data, error } = await (supabase as any).rpc("has_permission", {
     p_key: "sleep_trial.manage_policy",

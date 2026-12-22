@@ -17,6 +17,7 @@ import {
   type Store,
 } from "@/lib/journeys/queries";
 import { ALL_PERMISSIONS } from "@/lib/sleepTrial/permissions";
+import { invalidateSessionContext } from "@/lib/session/sessionContext";
 import { createClient } from "@/lib/supabase/client";
 
 const ROLES: { value: EmployeeRole; label: string; description: string }[] = [
@@ -736,6 +737,7 @@ function ExtraPermissions({
       setErrors((m) => new Map(m).set(key, error.message));
       return;
     }
+    invalidateSessionContext();
     setOverrides((m) => {
       const n = new Map(m);
       if (granted === null) n.delete(key);

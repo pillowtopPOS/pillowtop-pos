@@ -842,10 +842,9 @@ function BoardContent() {
       })
       .catch(() => {});
     const supa = createClient();
-    supa
-      .rpc("has_permission", { p_key: "inventory.inspect_returns" })
-      .then(({ data }) => {
-        if (data) {
+    hasPermission("inventory.inspect_returns")
+      .then((allowed) => {
+        if (allowed) {
           if (alive) setCompletionCanReceive(true);
           return;
         }

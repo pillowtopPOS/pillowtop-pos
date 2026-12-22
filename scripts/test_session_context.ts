@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import {
   getSessionContext,
   invalidateSessionContext,
+  hasSessionPermission,
   EMPLOYEE_COLUMNS,
   __setSessionClientFactoryForTests,
   __setSessionNowForTests,
@@ -35,6 +36,9 @@ type Fixture = {
   stores: Row[];
   employees: Row[];
   companies: Row[];
+  // get_my_permissions rows; hasPermissionResult answers the fallback rpc.
+  permissions?: Row[];
+  hasPermissionResult?: boolean;
   // errors[table] -> the read resolves { error }; throws[table] -> rejects.
   errors?: Record<string, boolean>;
   throws?: Record<string, boolean>;
@@ -43,7 +47,13 @@ type Fixture = {
 };
 
 function makeClient(fixture: Fixture) {
-  const counts = { stores: 0, employees: 0, companies: 0, getUser: 0 };
+  const counts = {
+    stores: 0,
+    employees: 0,
+    companies: 0,
+    getUser: 0,
+    rpc: {} as Record<string, number>,
+  };
   const listeners: ((event: string, session: any) => void)[] = [];
   const errObj = (table: string) => ({ message: `${table} read failed` });
 
@@ -119,6 +129,20 @@ function makeClient(fixture: Fixture) {
       if (table in counts) counts[table as keyof typeof counts]++;
       return query(table);
     },
+    rpc: (name: string, _args?: any) => {
+      counts.rpc[name] = (counts.rpc[name] ?? 0) + 1;
+      return Promise.resolve(fixture.pause ?? null).then(() => {
+        if (fixture.throws?.[name]) throw errObj(name);
+        if (fixture.errors?.[name]) return { data: null, error: errObj(name) };
+        if (name === "get_my_permissions") {
+          return { data: fixture.permissions ?? [], error: null };
+        }
+        if (name === "has_permission") {
+          return { data: fixture.hasPermissionResult ?? true, error: null };
+        }
+        return { data: null, error: null };
+      });
+    },
   };
   return client;
 }
@@ -155,6 +179,11 @@ const fixture: Fixture = {
       delivery_cutoff_time: "14:00",
       delivery_last_call_time: "16:30",
     },
+  ],
+  permissions: [
+    { permission_key: "sleep_trial.manage_concerns", allowed: true },
+    { permission_key: "inventory.inspect_returns", allowed: true },
+    { permission_key: "tax.manage", allowed: false },
   ],
 };
 
@@ -393,7 +422,91 @@ async function main() {
     storesAfterA + 1
   );
 
-  // --- 13. column drift guard: EMPLOYEE_COLUMNS must match queries.ts ---
+  // --- 13. permissions map: one rpc serves every hasPermission call ---
+  __setSessionClientFactoryForTests(() => client as any);
+  setFakeClock();
+  const gmpBefore13 = client.counts.rpc["get_my_permissions"] ?? 0;
+  const hpBefore13 = client.counts.rpc["has_permission"] ?? 0;
+  const perms11 = await Promise.all(
+    Array.from({ length: 11 }, () =>
+      hasSessionPermission("sleep_trial.manage_concerns")
+    )
+  );
+  check("perms: 11 callers all answered true", perms11.every((v) => v === true), true);
+  check(
+    "perms: one get_my_permissions rpc",
+    client.counts.rpc["get_my_permissions"] - gmpBefore13,
+    1
+  );
+  check(
+    "perms: zero has_permission rpcs",
+    (client.counts.rpc["has_permission"] ?? 0) - hpBefore13,
+    0
+  );
+  // Cached answers for granted AND denied keys cost nothing.
+  check(
+    "perms: cached true/false served from map",
+    [
+      await hasSessionPermission("inventory.inspect_returns"),
+      await hasSessionPermission("tax.manage"),
+    ],
+    [true, false]
+  );
+  check(
+    "perms: still no extra rpc",
+    client.counts.rpc["get_my_permissions"] - gmpBefore13,
+    1
+  );
+
+  // --- 14. a key missing from the map falls back to the single rpc ---
+  const missing = await hasSessionPermission("totally.made_up");
+  check("perms: unknown key falls back", missing, true);
+  check(
+    "perms: fallback fired has_permission",
+    (client.counts.rpc["has_permission"] ?? 0) - hpBefore13,
+    1
+  );
+
+  // --- 15. get_my_permissions failure: empty map, callers fall back ---
+  fixture.errors = { get_my_permissions: true };
+  invalidateSessionContext();
+  const failCtx = await getSessionContext();
+  check("perms rpc error: empty map", failCtx?.permissions, {});
+  const permsRpcBefore = client.counts.rpc["get_my_permissions"];
+  const hasPermBefore = client.counts.rpc["has_permission"] ?? 0;
+  const fallbackAnswer = await hasSessionPermission("sleep_trial.manage_concerns");
+  check("perms rpc error: caller falls back to rpc", fallbackAnswer, true);
+  check(
+    "perms rpc error: has_permission fired once",
+    (client.counts.rpc["has_permission"] ?? 0) - hasPermBefore,
+    1
+  );
+  check(
+    "perms rpc error: context not re-resolved per caller",
+    client.counts.rpc["get_my_permissions"],
+    permsRpcBefore
+  );
+  // The failed resolution still gets the 3 s TTL, not 5 minutes.
+  t += __SESSION_CONTEXT_TTL_ERROR_MS + 1;
+  await getSessionContext();
+  check(
+    "perms rpc error: refetched after 3 s",
+    client.counts.rpc["get_my_permissions"],
+    permsRpcBefore + 1
+  );
+  fixture.errors = undefined;
+
+  // --- 16. invalidation after a permission write refetches ---
+  invalidateSessionContext(); // what set_employee_permission does now
+  const permRpcBeforeWrite = client.counts.rpc["get_my_permissions"];
+  await hasSessionPermission("sleep_trial.manage_concerns");
+  check(
+    "perms: write invalidation refetches",
+    client.counts.rpc["get_my_permissions"],
+    permRpcBeforeWrite + 1
+  );
+
+  // --- 17. column drift guard: EMPLOYEE_COLUMNS must match queries.ts ---
   const queriesSource = readFileSync("lib/journeys/queries.ts", "utf8");
   const m = queriesSource.match(
     /EMPLOYEE_COLUMNS\s*=\s*\n?\s*"([^"]+)"/

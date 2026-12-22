@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
+import { hasSessionPermission } from "@/lib/session/sessionContext";
 
 export type Product = {
   id: string;
@@ -262,13 +263,7 @@ export async function previewCommittedShortfall(
 }
 
 export async function hasPermission(key: string): Promise<boolean> {
-  const supabase = createClient();
-  const { data, error } = await supabase.rpc("has_permission", {
-    p_key: key,
-  });
-  if (error) {
-    console.error("has_permission error", error);
-    return false;
-  }
-  return data === true;
+  // Answers from the session context's cached map when the key is
+  // present; falls back to rpc("has_permission") inside the helper.
+  return hasSessionPermission(key);
 }

@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/client";
 import { fetchCurrentEmployee } from "@/lib/journeys/queries";
+import { hasPermission } from "@/lib/inventory/queries";
 import {
   getSessionContext,
   invalidateSessionContext,
@@ -219,43 +220,23 @@ export async function setCompanyWeekStart(day: number): Promise<void> {
 /** Whether the signed-in employee may manage trucks / the calendar.
  *  False on error - the UI simply hides editing affordances. */
 export async function fetchDeliveryManageTrucks(): Promise<boolean> {
-  const supabase = createClient();
-  const { data, error } = await supabase.rpc("has_permission", {
-    p_key: "delivery.manage_trucks",
-  });
-  if (error) return false;
-  return data === true;
+  return hasPermission("delivery.manage_trucks");
 }
 
 /** Whether the signed-in employee may adjust per-day extra slots. */
 export async function fetchDeliveryManageCalendar(): Promise<boolean> {
-  const supabase = createClient();
-  const { data, error } = await supabase.rpc("has_permission", {
-    p_key: "delivery.manage_calendar",
-  });
-  if (error) return false;
-  return data === true;
+  return hasPermission("delivery.manage_calendar");
 }
 
 /** Whether the signed-in employee may book inside the cutoff window. */
 export async function fetchDeliveryBookInsideCutoff(): Promise<boolean> {
-  const supabase = createClient();
-  const { data, error } = await supabase.rpc("has_permission", {
-    p_key: "delivery.book_inside_cutoff",
-  });
-  if (error) return false;
-  return data === true;
+  return hasPermission("delivery.book_inside_cutoff");
 }
 
 /** Whether the signed-in employee may set arrival windows on the day
  *  plan (delivery.set_windows). OR-ed with manage_calendar by callers. */
 export async function fetchDeliverySetWindows(): Promise<boolean> {
-  const supabase = createClient();
-  const { data, error } = await supabase.rpc("has_permission", {
-    p_key: "delivery.set_windows",
-  });
-  if (error) return false;
-  return data === true;
+  return hasPermission("delivery.set_windows");
 }
 
 /** Company delivery-day settings (day hours, window length, day mode).
@@ -739,12 +720,7 @@ export async function fetchJourneyStoreNames(
 
 /** Whether the signed-in employee may view/log confirmation calls. */
 export async function fetchDeliveryLogConfirmationCalls(): Promise<boolean> {
-  const supabase = createClient();
-  const { data, error } = await supabase.rpc("has_permission", {
-    p_key: "delivery.log_confirmation_calls",
-  });
-  if (error) return false;
-  return data === true;
+  return hasPermission("delivery.log_confirmation_calls");
 }
 
 /** Pop-up feed (m139/m141): eligibility, the call-list day, whether
