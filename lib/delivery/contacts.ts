@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/client";
 import { READY_TO_SCHEDULE_CHANGED_EVENT } from "@/lib/delivery/readyAlert";
+import { invalidateSessionContext } from "@/lib/session/sessionContext";
 import { localTodayISO } from "@/lib/dates";
 
 // ============================================================
@@ -177,6 +178,7 @@ export async function setDeliveryContactHoldDays(days: number): Promise<void> {
     { p_days: days }
   );
   if (error) throw new Error(error.message);
+  invalidateSessionContext();
 }
 
 // Hold days are fetched once and cached for the session; the setting

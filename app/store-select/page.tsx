@@ -3,6 +3,7 @@
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { invalidateSessionContext } from "@/lib/session/sessionContext";
 import {
   fetchCurrentEmployee,
   fetchStores,
@@ -76,6 +77,10 @@ function StoreSelectContent() {
 
     if (!error) {
       await supabase.auth.refreshSession();
+      // The context cache is keyed on active_store_id, but drop it
+      // explicitly so the next page cannot see a pre-switch context
+      // even if the auth event is missed.
+      invalidateSessionContext();
     }
 
     setLoading(false);

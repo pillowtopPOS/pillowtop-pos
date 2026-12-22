@@ -1,5 +1,9 @@
 import { createClient } from "@/lib/supabase/client";
 import { fetchCurrentEmployee } from "@/lib/journeys/queries";
+import {
+  getSessionContext,
+  invalidateSessionContext,
+} from "@/lib/session/sessionContext";
 import { resolveCallStoreId } from "@/lib/delivery/calls";
 import {
   READY_TO_SCHEDULE_CHANGED_EVENT,
@@ -209,6 +213,7 @@ export async function setCompanyWeekStart(day: number): Promise<void> {
     p_day: day,
   });
   if (error) throw error;
+  invalidateSessionContext();
 }
 
 /** Whether the signed-in employee may manage trucks / the calendar.
@@ -282,6 +287,7 @@ export async function setDeliveryDaySettings(input: {
     p_day_mode: input.dayMode,
   });
   if (error) throw new Error(error.message);
+  invalidateSessionContext();
 }
 
 export type DeliveryStopWindowInput = {
@@ -440,29 +446,13 @@ export async function fetchDeliveryCutoffContext(): Promise<{
   timezone: string | null;
   cutoff_time: string | null;
 } | null> {
-  const employee = await fetchCurrentEmployee();
-  if (!employee?.home_store_id) return null;
-  const supabase = createClient();
-  const { data: store } = await supabase
-    .from("stores")
-    .select("timezone, company_id")
-    .eq("id", employee.home_store_id)
-    .maybeSingle();
-  const companyId = (store as { company_id?: string } | null)?.company_id;
-  if (!companyId) return null;
-  const { data: company } = await supabase
-    .from("companies")
-    .select("business_timezone, delivery_cutoff_time")
-    .eq("id", companyId)
-    .maybeSingle();
-  const c = company as {
-    business_timezone?: string | null;
-    delivery_cutoff_time?: string | null;
-  } | null;
-  const s = store as { timezone?: string | null } | null;
+  const ctx = await getSessionContext();
+  if (!ctx?.employee?.home_store_id) return null;
+  const store = ctx.stores.find((s) => s.id === ctx.employee?.home_store_id);
+  if (!store?.company_id) return null;
   return {
-    timezone: s?.timezone ?? c?.business_timezone ?? null,
-    cutoff_time: c?.delivery_cutoff_time ?? null,
+    timezone: store.timezone ?? ctx.company?.business_timezone ?? null,
+    cutoff_time: ctx.company?.delivery_cutoff_time ?? null,
   };
 }
 
@@ -474,27 +464,11 @@ export async function fetchDeliveryCutoffContext(): Promise<{
 export async function fetchDeliveryLastCallTime(): Promise<{
   last_call_time: string | null;
 } | null> {
-  const employee = await fetchCurrentEmployee();
-  if (!employee?.home_store_id) return null;
-  const supabase = createClient();
-  const { data: store } = await supabase
-    .from("stores")
-    .select("company_id")
-    .eq("id", employee.home_store_id)
-    .maybeSingle();
-  const companyId = (store as { company_id?: string } | null)?.company_id;
-  if (!companyId) return null;
-  const { data: company, error } = await supabase
-    .from("companies")
-    .select("delivery_last_call_time")
-    .eq("id", companyId)
-    .maybeSingle();
-  if (error || !company) return null;
-  return {
-    last_call_time:
-      (company as { delivery_last_call_time?: string | null })
-        .delivery_last_call_time ?? null,
-  };
+  const ctx = await getSessionContext();
+  if (!ctx?.employee?.home_store_id) return null;
+  const store = ctx.stores.find((s) => s.id === ctx.employee?.home_store_id);
+  if (!store?.company_id || !ctx.company) return null;
+  return { last_call_time: ctx.company.delivery_last_call_time ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -706,14 +680,9 @@ export type ConfirmationCallList = {
  *  employee's home_store_id. Null when neither resolves; the RPCs
  *  then apply the same fallback server-side. */
 export async function fetchConfirmationStoreId(): Promise<string | null> {
-  const supabase = createClient();
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-  const active = session?.user?.user_metadata?.active_store_id;
-  if (typeof active === "string" && active) return active;
-  const employee = await fetchCurrentEmployee().catch(() => null);
-  return resolveCallStoreId(null, employee?.home_store_id ?? null);
+  const ctx = await getSessionContext().catch(() => null);
+  if (ctx?.activeStoreId) return ctx.activeStoreId;
+  return resolveCallStoreId(null, ctx?.employee?.home_store_id ?? null);
 }
 
 /** The night-before call list. p_date null lets the RPC pick the next

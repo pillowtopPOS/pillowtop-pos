@@ -1,5 +1,6 @@
 import { createBrowserClient } from "@supabase/ssr";
-import { Database } from "./database.types";
+import { invalidateSessionContext } from "../session/sessionContext.ts";
+import type { Database } from "./database.types.ts";
 
 function parseCookies() {
   if (typeof document === "undefined") return [];
@@ -79,6 +80,9 @@ const timeout = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function signOut() {
+  // Drop the shared session context before anything else so nothing
+  // from this user can surface to the next sign-in on this tab.
+  invalidateSessionContext();
   const supabase = createClient();
   // Sign out even if the claim clear fails — a stale claim is a minor
   // nuisance, a stuck session is not. Both SDK calls are time-bounded:

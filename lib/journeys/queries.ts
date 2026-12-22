@@ -8,6 +8,10 @@ import { partitionWork } from "./exchange";
 import { hasPermission } from "@/lib/inventory/queries";
 import { isReturnedTrialItem } from "./returns";
 import {
+  getSessionContext,
+  invalidateSessionContext,
+} from "@/lib/session/sessionContext";
+import {
   orderFulfillmentFromLines,
   pickupShortOnly,
   pickupShortNoticeText,
@@ -214,6 +218,9 @@ export type Employee = {
   is_active: boolean;
 };
 
+// IMPORTANT: this string must stay identical to EMPLOYEE_COLUMNS in
+// lib/session/sessionContext.ts — scripts/test_session_context.ts asserts it.
+// (Not imported from there to avoid a module cycle: this file imports it.)
 const EMPLOYEE_COLUMNS =
   "id, name, first_name, last_name, role, home_store_id, auth_user_id, birthday, hire_date, is_active";
 
@@ -423,22 +430,9 @@ export async function fetchJourneyFollowUps(journeyId: string): Promise<FollowUp
 }
 
 export async function fetchStores(activeOnly = false): Promise<Store[]> {
-  const supabase = createClient();
-  let query = supabase
-    .from("stores")
-    .select(
-      "id, company_id, name, store_code, address, street_address, city, state, zip_code, phone, is_active, trial_length_nights, minimum_adjustment_nights, trial_ending_warning_days, location_type, parent_location_id, assigned_warehouse_id, transfer_schedule_day, created_at"
-    )
-    .order("name");
-  if (activeOnly) {
-    query = query.eq("is_active", true);
-  }
-  const { data, error } = await query;
-  if (error) {
-    console.error("fetchStores error", error);
-    return [];
-  }
-  return (data as unknown as Store[]) ?? [];
+  const ctx = await getSessionContext();
+  const stores = ctx?.stores ?? [];
+  return activeOnly ? stores.filter((s) => s.is_active) : stores;
 }
 
 /** Oct 30 rule (store-picker): active-store pickers list only real STORE
@@ -486,6 +480,7 @@ export async function createStore(store: Partial<Store>) {
     .single();
 
   if (error) throw new Error(error.message);
+  invalidateSessionContext();
   return (data as { id: string } | null)?.id;
 }
 
@@ -516,6 +511,7 @@ export async function updateStore(id: string, updates: Partial<Store>) {
 
   if (error) throw new Error(error.message);
   if (!data) throw new Error("Store update failed - row not found or not authorized.");
+  invalidateSessionContext();
 }
 
 export async function countActiveJourneysForStore(storeId: string): Promise<number> {
@@ -536,17 +532,9 @@ export async function countActiveJourneysForStore(storeId: string): Promise<numb
 }
 
 export async function fetchEmployees(activeOnly = false): Promise<Employee[]> {
-  const supabase = createClient();
-  let query = supabase.from("employees").select(EMPLOYEE_COLUMNS).order("name");
-  if (activeOnly) {
-    query = query.eq("is_active", true);
-  }
-  const { data, error } = await query;
-  if (error) {
-    console.error("fetchEmployees error", error);
-    return [];
-  }
-  return (data as unknown as Employee[]) ?? [];
+  const ctx = await getSessionContext();
+  const employees = ctx?.employees ?? [];
+  return activeOnly ? employees.filter((e) => e.is_active) : employees;
 }
 
 export type EmployeeInput = {
@@ -575,6 +563,7 @@ export async function createEmployee(input: EmployeeInput) {
   });
 
   if (error) throw new Error(error.message);
+  invalidateSessionContext();
 }
 
 export type CreateEmployeeWithLoginInput = EmployeeInput & {
@@ -594,6 +583,7 @@ export async function createEmployeeWithLogin(input: CreateEmployeeWithLoginInpu
     throw new Error(data.error ?? "Failed to create employee");
   }
 
+  invalidateSessionContext();
   return data.employee;
 }
 
@@ -624,6 +614,7 @@ export async function updateEmployee(
   if (!data) {
     throw new Error("Employee update failed - row not found or not authorized.");
   }
+  invalidateSessionContext();
 }
 
 export type Celebration = {
@@ -701,24 +692,8 @@ export async function countActiveJourneysForEmployee(
 }
 
 export async function fetchCurrentEmployee(): Promise<Employee | null> {
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
-
-  const { data, error } = await supabase
-    .from("employees")
-    .select(EMPLOYEE_COLUMNS)
-    .eq("auth_user_id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    console.error("fetchCurrentEmployee error", error);
-    return null;
-  }
-
-  return (data as unknown as Employee) ?? null;
+  const ctx = await getSessionContext();
+  return ctx?.employee ?? null;
 }
 
 /** Live (not CLOSED/VOIDED) sleep-trial item statuses for journeys that

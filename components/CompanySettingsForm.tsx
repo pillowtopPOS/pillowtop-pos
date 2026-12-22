@@ -35,6 +35,7 @@ import {
   setDeliveryContactHoldDays,
 } from "@/lib/delivery/contacts";
 import { lastCallValueToSave } from "@/lib/delivery/calls";
+import { invalidateSessionContext } from "@/lib/session/sessionContext";
 
 // 15-minute time choices for the delivery day fields, 12h labels.
 const DAY_TIME_OPTIONS = Array.from({ length: 96 }, (_, i) => i * 15).map(
@@ -303,6 +304,7 @@ export default function CompanySettingsForm() {
       setError(error.message);
     } else {
       setSettings((prev) => ({ ...prev, [key]: next }));
+      invalidateSessionContext();
     }
   }
 
@@ -343,6 +345,7 @@ export default function CompanySettingsForm() {
     setCutoffTime(nextTime);
     setCutoffNone(nextNone);
     setCutoffSavedTime(nextNone ? null : nextTime);
+    invalidateSessionContext();
     return true;
   }
 
@@ -369,6 +372,7 @@ export default function CompanySettingsForm() {
     setLastCallSaved(nextValue);
     setLastCallTime(nextValue ?? "");
     setLastCallOff(nextValue === null);
+    invalidateSessionContext();
     return true;
   }
 
