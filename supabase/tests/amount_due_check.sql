@@ -47,6 +47,8 @@ select
   ) as spiff_exec_auth;
 -- Expected: due_cents auth true; every anon false; hash, freeze, core,
 -- inventory and spiff auth false (internal helpers only).
+-- (inventory_exec_auth stays false: migration 215 revokes authenticated
+-- execute on the internal security-definer functions.)
 
 -- ---- fixtures ----
 insert into public.companies (name, business_timezone, spiffs_enabled)

@@ -51,7 +51,9 @@ select
   has_function_privilege(
     'authenticated', 'public.ready_order_hold(uuid)', 'execute'
   ) as orderhold_exec_auth;
--- Expected: false, false, true, false, false, true, false, false, true.
+-- Expected: false, false, true, false, false, true, false, false, false.
+-- (orderhold_exec_auth is now false: migration 215 revokes authenticated
+-- execute on the internal security-definer functions.)
 
 -- ---- fixtures ----
 insert into public.companies (name, business_timezone, delivery_contact_hold_days)
