@@ -1,8 +1,9 @@
 import { createClient } from "@/lib/supabase/client";
 import { describeError } from "@/lib/utils";
 import type { SleepJourneyState } from "@/lib/constants";
+import { BOARD_STATES } from "@/lib/constants";
 import type { JourneyEventType } from "./state";
-import { phoneDigitsMatch } from "@/lib/customers/search";
+import { buildJourneySearchMatcher } from "./boardScope";
 import type { OpenTrialAction } from "./exchange";
 import { partitionWork } from "./exchange";
 import { hasPermission } from "@/lib/inventory/queries";
@@ -253,42 +254,70 @@ export async function fetchJourneys(
 
   let journeys = (data as unknown as JourneyWithDetails[]) ?? [];
 
+  // The matcher is shared with the Board's in-memory search
+  // (buildJourneySearchMatcher in boardScope.ts — keep them identical).
   if (search?.trim()) {
-    const term = search.trim().toLowerCase();
-    const raw = search.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const stripped = raw.replace(/^SJ/, "");
-    const numMatch = stripped.match(/^([A-Z]+[0-9]*?)([0-9]+)$/);
-    const digitsOnly = /^\d+$/.test(raw);
-    const numberCandidates = new Set<string>();
-    if (numMatch) {
-      const code = numMatch[1], digits = numMatch[2];
-      numberCandidates.add(`SJ-${code}${digits}`);
-      if (digits.length < 5)
-        numberCandidates.add(`SJ-${code}${digits.padStart(5, "0")}`);
-    } else if (digitsOnly) {
-      numberCandidates.add(raw.padStart(5, "0"));
-    }
-    journeys = journeys.filter((j) => {
-      if (
-        j.journey_number &&
-        ((numMatch && numberCandidates.has(j.journey_number)) ||
-          (digitsOnly &&
-            j.journey_number.endsWith(raw.padStart(5, "0"))))
-      )
-        return true;
-      const customer = j.customer;
-      if (!customer) return false;
-      return (
-        `${customer.first_name} ${customer.last_name}`.toLowerCase().includes(term) ||
-        customer.phone.toLowerCase().includes(term) ||
-        phoneDigitsMatch(customer.phone, term) ||
-        phoneDigitsMatch(customer.phone2, term) ||
-        customer.email.toLowerCase().includes(term)
-      );
-    });
+    journeys = journeys.filter(buildJourneySearchMatcher(search));
   }
 
   return journeys;
+}
+
+// P3-lite: the Board's own fetch. Same row shape as fetchJourneys but
+// server-filtered to the states the board can render — BOARD_STATES is
+// the same constant the column memo maps over, so the two can never
+// drift — and to non-cancelled rows. Other callers (spiffs,
+// purchase-orders/new) keep the unfiltered fetchJourneys. The Board
+// applies its search in memory on this set; journeys outside the
+// filter that still matter (open trial actions, in-progress trial
+// items) come back via fetchJourneysByIds.
+export async function fetchBoardJourneys(
+  storeId?: string,
+  assignedEmployeeId?: string
+): Promise<JourneyWithDetails[]> {
+  const supabase = createClient();
+  let query = supabase
+    .from("sleep_journeys")
+    .select(JOURNEY_DETAIL_SELECT)
+    .in("current_state", [...BOARD_STATES])
+    .is("cancelled_at", null)
+    .order("updated_at", { ascending: false });
+
+  if (storeId && storeId !== "all") {
+    query = query.eq("store_id", storeId);
+  }
+
+  if (assignedEmployeeId && assignedEmployeeId !== "all") {
+    query = query.eq("assigned_employee_id", assignedEmployeeId);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    console.error("fetchBoardJourneys error", error);
+    return [];
+  }
+  return (data as unknown as JourneyWithDetails[]) ?? [];
+}
+
+// P3-lite supplement: a small id-list fetch for journeys that fall
+// outside the board state filter but still matter to it (open
+// RETURN/EXCHANGE actions, in-progress trial items). No state or
+// cancelled filter — the caller decides what to show.
+export async function fetchJourneysByIds(
+  ids: string[]
+): Promise<JourneyWithDetails[]> {
+  if (ids.length === 0) return [];
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("sleep_journeys")
+    .select(JOURNEY_DETAIL_SELECT)
+    .in("id", ids)
+    .order("updated_at", { ascending: false });
+  if (error) {
+    console.error("fetchJourneysByIds error", error);
+    return [];
+  }
+  return (data as unknown as JourneyWithDetails[]) ?? [];
 }
 
 export async function fetchJourneyEvents(journeyId: string): Promise<JourneyEvent[]> {

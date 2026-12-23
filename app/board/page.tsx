@@ -24,9 +24,14 @@ import { isStoreConfirmedToday, storeSelectUrl } from "@/lib/journeys/storeConfi
 import { formatPhone } from "@/lib/format/phone";
 import { BOARD_STATES, type SleepJourneyState } from "@/lib/constants";
 import {
-  fetchJourneys,
-  fetchJourneyEvents,
+  boardSupplementalJourneyIds,
+  buildJourneySearchMatcher,
+  matchesBoardFilters,
+  mergeSelectedJourney,
+} from "@/lib/journeys/boardScope";
+import {
   fetchJourneyById,
+  fetchJourneyEvents,
   fetchJourneyReassignments,
   fetchJourneyFollowUps,
   fetchEmployees,
@@ -40,6 +45,8 @@ import {
   recordJourneyFulfillment,
   fetchJourneyLineItems,
   fetchJourneyFulfillmentSummary,
+  fetchBoardJourneys,
+  fetchJourneysByIds,
   fetchJourneysFulfillmentCounts,
   fetchJourneysFulfillmentGroups,
   fetchJourneysFulfillmentData,
@@ -469,9 +476,12 @@ function BoardContent() {
         : storeFilter === "all"
         ? undefined
         : storeFilter;
-    const data = await fetchJourneys(
+    // P3-lite: the Board's own scoped fetch — board states only,
+    // non-cancelled. Search stays in memory (searchedJourneys below)
+    // so keystrokes never refetch. fetchJourneys stays the unfiltered
+    // shared path for spiffs / purchase-orders.
+    const data = await fetchBoardJourneys(
       effectiveStore,
-      search,
       employeeFilter !== "all" ? employeeFilter : undefined
     );
     setJourneys(data);
@@ -545,6 +555,25 @@ function BoardContent() {
     setLiveItemStatuses(trialItemData.liveStatuses);
     setOpenActions(trialActions);
 
+    // Journeys outside the board states that still matter: a COMMITTED
+    // return/exchange can outlive its journey's own state (commits
+    // write no state event — a Completed journey can hold one), and
+    // parked trial items span any state. Fetch just those by id so the
+    // hide rule and the action worklist still have their rows, scoped
+    // to the same store/employee filters the user chose.
+    const supplemental = (
+      await fetchJourneysByIds(
+        boardSupplementalJourneyIds(
+          data.map((j) => j.id),
+          trialActions.map((a) => a.journey_id),
+          Array.from(trialItemData.liveStatuses.keys())
+        )
+      )
+    ).filter((j) =>
+      matchesBoardFilters(j, effectiveStore, employeeFilter)
+    );
+    if (supplemental.length > 0) setJourneys([...data, ...supplemental]);
+
     if (!opts?.background) setLoading(false);
   };
 
@@ -602,7 +631,7 @@ function BoardContent() {
       unsubscribe();
       if (changesTimer) clearTimeout(changesTimer);
     };
-  }, [router, search, employeeFilter, storeFilter]);
+  }, [router, employeeFilter, storeFilter]);
 
   // Set by handleReassigned after it writes fresh panel data itself —
   // the effect below must not immediately refetch the same rows.
@@ -992,20 +1021,29 @@ function BoardContent() {
     };
   }, [pendingTransition]);
 
+  // Search is applied in memory over the already-loaded board set —
+  // the term is not a loadData input, so typing never refetches.
+  const searchedJourneys = useMemo(
+    () => journeys.filter(buildJourneySearchMatcher(search)),
+    [journeys, search]
+  );
+
   const boardJourneys = useMemo(() => {
-    return journeys.filter(
-      // The open panel's journey stays mounted until the panel closes —
-      // unmounting its card mid-commit (a dnd-kit ref-detach inside the
-      // same render as the panel's cancelled-state flip) crashed React's
-      // reconciler with removeChild-not-a-child. A hidden journey (for
-      // example an exchange-parked original) also stays while a search is
-      // active: it only reaches this list by matching the search.
+    // The open panel's journey may fall outside the board scope
+    // (cancelled or completed from inside the panel, deep link) —
+    // merge it back so its card stays mounted while the panel is open.
+    // Unmounting mid-commit (a dnd-kit ref-detach inside the same
+    // render as the panel's cancelled-state flip) crashed React's
+    // reconciler with removeChild-not-a-child. A hidden journey (for
+    // example an exchange-parked original) also stays while a search is
+    // active: it only reaches this list by matching the search.
+    return mergeSelectedJourney(searchedJourneys, selectedJourney).filter(
       (j) =>
         j.id === selectedJourney?.id ||
         (!j.cancelled_at &&
           (!hiddenJourneyIds.has(j.id) || search.trim() !== ""))
     );
-  }, [journeys, hiddenJourneyIds, selectedJourney?.id, search]);
+  }, [searchedJourneys, hiddenJourneyIds, selectedJourney, search]);
 
   // Derived "Ready for Pickup" column (4d): owns a pickup order that is
   // paid, in stock, and still has pickup units waiting. Membership:
@@ -2192,7 +2230,7 @@ function BoardContent() {
               </tr>
             </thead>
             <tbody>
-              {journeys
+              {searchedJourneys
                 .filter((j) =>
                   // The filter intentionally ignores the hide rule:
                   // exchange-parked originals must be findable here too.
