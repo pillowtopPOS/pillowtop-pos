@@ -7,7 +7,9 @@
 --
 --   a. none of the 14 internal security-definer functions is
 --      executable by authenticated or anon, and all remain executable
---      by service_role;
+--      by service_role — except exchange_child_open_for_lines, which
+--      migration 216 re-grants to authenticated because the
+--      journey_line_items RLS policies call it;
 --   b. pick_transfer_units called by a company A manager on a company B
 --      transfer raises 'Transfer is not visible to this employee' and
 --      leaves B's transfer_line_units untouched;
@@ -36,7 +38,7 @@ create temp table __tg_results (
 grant all on __tg_results to authenticated, anon;
 
 insert into __tg_results (check_name) values
-  ('auth_exec_14'), ('anon_exec_14'), ('service_exec_14'),
+  ('auth_exec_13'), ('anon_exec_14'), ('service_exec_14'),
   ('pick_auth_exec'), ('pick_cross_company'),
   ('cross_company_unchanged'), ('pick_same_company'),
   ('nested_payment_path'), ('missing_cross_company'),
@@ -253,13 +255,12 @@ with sigs(sig) as (
     ('public.delivery_contact_key_state(uuid, uuid, text, uuid)'),
     ('public.quarantine_area_for(uuid)'),
     ('public.resolve_journey_inventory_location(uuid)'),
-    ('public.exchange_child_open_for_lines(uuid)'),
     ('public.journey_amount_due(uuid)')
 )
 update __tg_results set failures = (
   select count(*) from sigs
   where has_function_privilege('authenticated', sig, 'execute')
-) where check_name = 'auth_exec_14';
+) where check_name = 'auth_exec_13';
 with sigs(sig) as (
   values
     ('public.consume_journey_inventory_on_delivery(uuid)'),
