@@ -103,6 +103,20 @@ export function shortSignature(shortLines: ShortLine[]): string {
     .join("|");
 }
 
+/**
+ * Advance the stored confirm signature for the CURRENT short-line set.
+ * The stored value survives only while it still matches — any drift,
+ * including the set going empty and later coming back to the same
+ * signature, clears it to null so a stale confirm can never re-check
+ * the box on its own.
+ */
+export function nextConfirmSig(
+  stored: string | null,
+  current: string
+): string | null {
+  return stored === current ? stored : null;
+}
+
 /** "N unit(s) will go back to Origin for check" shown above the confirm. */
 export function shortfallWarningText(
   shortLines: ShortLine[],

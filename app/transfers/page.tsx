@@ -56,6 +56,7 @@ import {
 } from "@/components/transfers/requestWording";
 import {
   computeShortLines,
+  nextConfirmSig,
   receivedCountMap,
   shortfallConfirmLabel,
   shortfallStatusLabel,
@@ -1639,14 +1640,6 @@ export default function TransfersPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <main className="min-h-screen bg-slate-50 p-6">
-        <p className="text-sm text-slate-500">Loading…</p>
-      </main>
-    );
-  }
-
   // m217: untracked lines received short send the missing count back
   // to the origin as a "needs check" hold — both finalize paths gate
   // the submit on the explicit confirm checkbox.
@@ -1659,11 +1652,32 @@ export default function TransfersPage() {
         receivedCountMap(receiving.line_items, receiveMap)
       )
     : [];
+  const finalizeSig = shortSignature(finalizeShortLines);
+  const receiveSig = shortSignature(receiveShortLines);
+
+  // A stale confirm signature is cleared in STATE, not only in render
+  // math: if the short set goes empty the signature collapses to "",
+  // and a stored value that merely failed to match would survive —
+  // returning to the same quantities would recreate the same signature
+  // and silently re-check the box.
+  useEffect(() => {
+    setFinalizeShortSig((stored) => nextConfirmSig(stored, finalizeSig));
+  }, [finalizeSig]);
+  useEffect(() => {
+    setReceiveShortSig((stored) => nextConfirmSig(stored, receiveSig));
+  }, [receiveSig]);
+
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-slate-50 p-6">
+        <p className="text-sm text-slate-500">Loading…</p>
+      </main>
+    );
+  }
+
   // A stored signature only counts if it still matches the CURRENT
   // short lines — editing a received quantity after checking the box
   // changes the signature and drops the confirmation.
-  const finalizeSig = shortSignature(finalizeShortLines);
-  const receiveSig = shortSignature(receiveShortLines);
   const finalizeConfirmOk =
     finalizeShortLines.length > 0 && finalizeShortSig === finalizeSig;
   const receiveConfirmOk =

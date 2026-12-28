@@ -12,6 +12,7 @@
 import {
   computeShortLines,
   isUntrackedLine,
+  nextConfirmSig,
   receivedCountMap,
   shortfallConfirmLabel,
   shortfallStatusLabel,
@@ -238,6 +239,26 @@ check(
   "signature is stable for identical input",
   shortSignature(sigLines) === shortSignature(sigLines.map((l) => ({ ...l })))
 );
+
+// ---------------- nextConfirmSig (stale-confirm state) ----------------
+
+// TRF-000035 repro: box checked at received=1 (stored "L:1"), editing to
+// received=2 empties the short set (signature "") — the stored confirm
+// must be dropped so that editing back to received=1 cannot re-check it.
+let stored: string | null = "L:1";
+stored = nextConfirmSig(stored, "");
+check("short set going empty clears the stored confirm", stored === null);
+stored = nextConfirmSig(stored, "L:1");
+check(
+  "same signature returning keeps the box unchecked",
+  stored === null
+);
+check(
+  "unchanged current keeps stored",
+  nextConfirmSig("L:1", "L:1") === "L:1"
+);
+check("changed current clears stored", nextConfirmSig("L:1", "L:2") === null);
+check("null stored stays null", nextConfirmSig(null, "L:1") === null);
 
 const countMap = receivedCountMap(lines, { l1: "1", l2: "", l3: "bogus" });
 check(
