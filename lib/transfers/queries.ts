@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/client";
 import { fetchCurrentEmployee, type Employee, type Store } from "@/lib/journeys/queries";
 import type { Product } from "@/lib/inventory/queries";
+import type { ShortfallAlertState } from "@/lib/transfers/shortfallAlert";
 
 export type TransferRequestWithDetails = {
   id: string;
@@ -60,6 +61,12 @@ export type TransferLineItem = {
   reporter: { id: string; name: string } | null;
   variant: { id: string; item_name: string } | null;
   picks?: { unit_id: string; unit_number: number; picked_requirement_id: string | null; received_at: string | null; missing_at: string | null }[];
+  shortfalls?: {
+    id: string;
+    quantity: number;
+    status: "open" | "found" | "written_off" | "shortage_reconciled";
+    reason: string | null;
+  }[];
 };
 
 export type OverstockSuggestion = {
@@ -187,7 +194,8 @@ export async function fetchTransfers(
         reported_quantity_received, reported_reason, reported_note, reported_by, reported_at,
         reporter:employees!reported_by ( id, name ),
         variant:products!variant_id ( id, item_name ),
-        picks:transfer_line_units ( unit_id, unit_number, picked_requirement_id, received_at, missing_at )
+        picks:transfer_line_units ( unit_id, unit_number, picked_requirement_id, received_at, missing_at ),
+        shortfalls:transfer_shortfalls ( id, quantity, status, reason )
       )`
     )
     .order("created_at", { ascending: false });
@@ -606,7 +614,8 @@ export type UnitReceiptEntry = {
 export async function finalizeTransfer(
   transferId: string,
   received: Record<string, number>,
-  unitReceipts?: UnitReceiptEntry[]
+  unitReceipts?: UnitReceiptEntry[],
+  confirmShort?: boolean
 ): Promise<FinalizeTransferResult> {
   const supabase = createClient();
   const employee = await fetchCurrentEmployee();
@@ -617,6 +626,7 @@ export async function finalizeTransfer(
     p_received: received,
     p_employee_id: employee.id,
     p_unit_receipts: unitReceipts ?? null,
+    p_confirm_short: confirmShort ?? false,
   });
   if (error) throw new Error(error.message);
   return (data ?? {
@@ -626,6 +636,56 @@ export async function finalizeTransfer(
     missing_units: [],
     assign_failed: false,
   }) as FinalizeTransferResult;
+}
+
+/**
+ * Open "needs check" shortfalls at the origin stores the caller can
+ * see (m217). Powers the TransferShortfallAlert pop-up.
+ */
+export async function fetchOriginShortfallAlert(
+  storeId: string | null
+): Promise<ShortfallAlertState> {
+  const supabase = createClient();
+  const { data, error } = await (supabase as any).rpc(
+    "get_origin_shortfall_alert",
+    { p_store_id: storeId }
+  );
+  if (error) throw new Error(error.message);
+  return (data ?? {
+    eligible: false,
+    store_id: storeId,
+    items: [],
+    count: 0,
+  }) as ShortfallAlertState;
+}
+
+/**
+ * Resolve an open shortfall: 'found' releases the hold back to
+ * sellable stock; 'not_found' writes it off (reason required).
+ */
+export async function resolveTransferShortfall(
+  shortfallId: string,
+  outcome: "found" | "not_found",
+  reason?: string
+): Promise<{ shortfall_id: string; status: string; written_off_quantity: number }> {
+  const supabase = createClient();
+  const employee = await fetchCurrentEmployee();
+  if (!employee) throw new Error("Employee record not found");
+  const { data, error } = await (supabase as any).rpc(
+    "resolve_transfer_shortfall",
+    {
+      p_shortfall_id: shortfallId,
+      p_outcome: outcome,
+      p_reason: reason ?? null,
+      p_employee_id: employee.id,
+    }
+  );
+  if (error) throw new Error(error.message);
+  return data as {
+    shortfall_id: string;
+    status: string;
+    written_off_quantity: number;
+  };
 }
 
 export type ReceiptLineReport = {

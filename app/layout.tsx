@@ -4,6 +4,7 @@ import "./globals.css";
 import Sidebar from "@/components/Sidebar";
 import CallAlert from "@/components/CallAlert";
 import ReadyToScheduleAlert from "@/components/ReadyToScheduleAlert";
+import TransferShortfallAlert from "@/components/TransferShortfallAlert";
 import DomGuard from "@/components/DomGuard";
 
 const inter = Inter({
@@ -28,6 +29,7 @@ export default function RootLayout({
         <Sidebar>{children}</Sidebar>
         <CallAlert />
         <ReadyToScheduleAlert />
+        <TransferShortfallAlert />
         <DomGuard />
       </body>
     </html>

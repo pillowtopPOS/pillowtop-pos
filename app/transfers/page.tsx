@@ -54,6 +54,15 @@ import {
   requestSourceLabel,
   requestWhyWhen,
 } from "@/components/transfers/requestWording";
+import {
+  computeShortLines,
+  receivedCountMap,
+  shortfallConfirmLabel,
+  shortfallStatusLabel,
+  shortfallWarningText,
+  shortSignature,
+} from "@/lib/transfers/shortfall";
+import { SHORTFALL_ALERT_CHANGED_EVENT } from "@/lib/transfers/shortfallAlert";
 
 const RECEIPT_REASON_LABELS: Record<string, string> = {
   missing: "Missing / not on truck",
@@ -125,6 +134,13 @@ export default function TransfersPage() {
 
   const [finalizing, setFinalizing] = useState<TransferWithDetails | null>(null);
   const [finalizeSubmitting, setFinalizeSubmitting] = useState(false);
+  // m217: the explicit "send the missing N back for check" confirm the
+  // server requires before a short untracked receive finalizes. Stored
+  // as the signature of the short-line set it was checked against — if
+  // the user edits quantities afterward, the signature no longer
+  // matches and the confirm silently resets to unchecked.
+  const [finalizeShortSig, setFinalizeShortSig] = useState<string | null>(null);
+  const [receiveShortSig, setReceiveShortSig] = useState<string | null>(null);
   const [receivedMap, setReceivedMap] = useState<Record<string, number>>({});
 
   const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
@@ -1205,6 +1221,7 @@ export default function TransfersPage() {
       initial[line.id] = line.quantity_shipped;
     }
     setReceivedMap(initial);
+    setFinalizeShortSig(null);
     setFinalizing(t);
   }
 
@@ -1213,8 +1230,16 @@ export default function TransfersPage() {
     setFinalizeSubmitting(true);
     try {
       setPageError(null);
-      await finalizeTransfer(finalizing.id, receivedMap);
+      await finalizeTransfer(
+        finalizing.id,
+        receivedMap,
+        undefined,
+        finalizeShortLines.length > 0 &&
+          finalizeShortSig === shortSignature(finalizeShortLines)
+      );
       setFinalizing(null);
+      setFinalizeShortSig(null);
+      window.dispatchEvent(new Event(SHORTFALL_ALERT_CHANGED_EVENT));
       await loadAll();
     } catch (err: any) {
       setPageError(err.message ?? "Failed to finalize transfer");
@@ -1346,7 +1371,9 @@ export default function TransfersPage() {
       const result = await finalizeTransfer(
         receiving.id,
         received,
-        receipts.length > 0 ? receipts : undefined
+        receipts.length > 0 ? receipts : undefined,
+        receiveShortLines.length > 0 &&
+          receiveShortSig === shortSignature(receiveShortLines)
       );
       const ref = receiving.reference_code ?? "Transfer";
       const unitCount = result.received_unit_ids?.length ?? 0;
@@ -1372,6 +1399,8 @@ export default function TransfersPage() {
         msg += ` ${missingNums.length} ${missingNums.length === 1 ? "unit" : "units"} marked missing: ${missingNums.join(", ")}.`;
       }
       setReceiving(null);
+      setReceiveShortSig(null);
+      window.dispatchEvent(new Event(SHORTFALL_ALERT_CHANGED_EVENT));
       await loadAll();
       setPageError(null);
       setPageWarn(null);
@@ -1417,7 +1446,13 @@ export default function TransfersPage() {
         }
         received[line.id] = qty;
       }
-      const result = await finalizeTransfer(receiving.id, received);
+      const result = await finalizeTransfer(
+        receiving.id,
+        received,
+        undefined,
+        receiveShortLines.length > 0 &&
+          receiveShortSig === shortSignature(receiveShortLines)
+      );
       const ref = receiving.reference_code ?? "Transfer";
       const unitCount = result.received_unit_ids?.length ?? 0;
       const assignedCount = result.assignments?.length ?? 0;
@@ -1438,6 +1473,8 @@ export default function TransfersPage() {
         msg += ` ${assignedCount} assigned to a customer order.`;
       }
       setReceiving(null);
+      setReceiveShortSig(null);
+      window.dispatchEvent(new Event(SHORTFALL_ALERT_CHANGED_EVENT));
       await loadAll();
       setPageError(null);
       setPageWarn(null);
@@ -1492,6 +1529,7 @@ export default function TransfersPage() {
     setReceiveScan("");
     setMissingReasons({});
     setMissingConfirmed({});
+    setReceiveShortSig(null);
     setReceiving(t);
   }
 
@@ -1608,6 +1646,28 @@ export default function TransfersPage() {
       </main>
     );
   }
+
+  // m217: untracked lines received short send the missing count back
+  // to the origin as a "needs check" hold — both finalize paths gate
+  // the submit on the explicit confirm checkbox.
+  const finalizeShortLines = finalizing
+    ? computeShortLines(finalizing.line_items, receivedMap)
+    : [];
+  const receiveShortLines = receiving
+    ? computeShortLines(
+        receiving.line_items,
+        receivedCountMap(receiving.line_items, receiveMap)
+      )
+    : [];
+  // A stored signature only counts if it still matches the CURRENT
+  // short lines — editing a received quantity after checking the box
+  // changes the signature and drops the confirmation.
+  const finalizeSig = shortSignature(finalizeShortLines);
+  const receiveSig = shortSignature(receiveShortLines);
+  const finalizeConfirmOk =
+    finalizeShortLines.length > 0 && finalizeShortSig === finalizeSig;
+  const receiveConfirmOk =
+    receiveShortLines.length > 0 && receiveShortSig === receiveSig;
 
   return (
     <main className="min-h-screen bg-slate-50 p-6">
@@ -2001,6 +2061,18 @@ export default function TransfersPage() {
                         <tr key={line.id} className="border-b border-slate-100">
                           <td className="px-2 py-1">
                             {line.variant?.item_name ?? "Unknown"}
+                            {(line.shortfalls ?? []).map((sf) => (
+                              <div
+                                key={sf.id}
+                                className={`mt-0.5 text-xs ${
+                                  sf.status === "open"
+                                    ? "text-amber-700"
+                                    : "text-slate-500"
+                                }`}
+                              >
+                                {shortfallStatusLabel(sf)}
+                              </div>
+                            ))}
                           </td>
                           <td className="px-2 py-1">{line.quantity_requested}</td>
                           <td className="px-2 py-1">{line.quantity_shipped}</td>
@@ -2447,6 +2519,39 @@ export default function TransfersPage() {
                     );
                   })}
                 </div>
+                {receiveShortLines.length > 0 && (
+                  <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-sm font-medium text-amber-800">
+                      {shortfallWarningText(
+                        receiveShortLines,
+                        receiving.origin?.name
+                      )}
+                    </p>
+                    <ul className="mt-1 space-y-0.5 text-xs text-amber-700">
+                      {receiveShortLines.map((s) => (
+                        <li key={s.lineId}>
+                          {s.itemName}: {s.received} of {s.shipped} received
+                        </li>
+                      ))}
+                    </ul>
+                    <label className="mt-2 flex items-start gap-2 text-xs text-amber-900">
+                      <input
+                        type="checkbox"
+                        checked={receiveConfirmOk}
+                        onChange={(e) =>
+                          setReceiveShortSig(e.target.checked ? receiveSig : null)
+                        }
+                        className="mt-0.5"
+                      />
+                      <span>
+                        {shortfallConfirmLabel(
+                          receiveShortLines,
+                          receiving.origin?.name
+                        )}
+                      </span>
+                    </label>
+                  </div>
+                )}
                 <div className="mt-6 flex justify-end gap-2">
                   <button
                     onClick={() => setReceiving(null)}
@@ -2464,7 +2569,10 @@ export default function TransfersPage() {
                   )}
                   <button
                     onClick={handleReceive}
-                    disabled={receiveSubmitting}
+                    disabled={
+                      receiveSubmitting ||
+                      (receiveShortLines.length > 0 && !receiveConfirmOk)
+                    }
                     className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {receiveSubmitting
@@ -2726,6 +2834,39 @@ export default function TransfersPage() {
                     </div>
                   );
                 })()}
+                {receiveShortLines.length > 0 && (
+                  <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-sm font-medium text-amber-800">
+                      {shortfallWarningText(
+                        receiveShortLines,
+                        receiving.origin?.name
+                      )}
+                    </p>
+                    <ul className="mt-1 space-y-0.5 text-xs text-amber-700">
+                      {receiveShortLines.map((s) => (
+                        <li key={s.lineId}>
+                          {s.itemName}: {s.received} of {s.shipped} received
+                        </li>
+                      ))}
+                    </ul>
+                    <label className="mt-2 flex items-start gap-2 text-xs text-amber-900">
+                      <input
+                        type="checkbox"
+                        checked={receiveConfirmOk}
+                        onChange={(e) =>
+                          setReceiveShortSig(e.target.checked ? receiveSig : null)
+                        }
+                        className="mt-0.5"
+                      />
+                      <span>
+                        {shortfallConfirmLabel(
+                          receiveShortLines,
+                          receiving.origin?.name
+                        )}
+                      </span>
+                    </label>
+                  </div>
+                )}
                 <div className="mt-6 flex justify-end gap-2">
                   <button
                     onClick={() => { setReceiveError(null); setReceiveStep("counting"); }}
@@ -2735,7 +2876,11 @@ export default function TransfersPage() {
                   </button>
                   <button
                     onClick={handleReceiveCountConfirm}
-                    disabled={receiveSubmitting || !receiveReviewReady()}
+                    disabled={
+                      receiveSubmitting ||
+                      !receiveReviewReady() ||
+                      (receiveShortLines.length > 0 && !receiveConfirmOk)
+                    }
                     className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {receiveSubmitting ? "Receiving…" : "Confirm and receive"}
@@ -2797,6 +2942,39 @@ export default function TransfersPage() {
                 </div>
               ))}
             </div>
+            {finalizeShortLines.length > 0 && (
+              <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
+                <p className="text-sm font-medium text-amber-800">
+                  {shortfallWarningText(
+                    finalizeShortLines,
+                    finalizing.origin?.name
+                  )}
+                </p>
+                <ul className="mt-1 space-y-0.5 text-xs text-amber-700">
+                  {finalizeShortLines.map((s) => (
+                    <li key={s.lineId}>
+                      {s.itemName}: {s.received} of {s.shipped} received
+                    </li>
+                  ))}
+                </ul>
+                <label className="mt-2 flex items-start gap-2 text-xs text-amber-900">
+                  <input
+                    type="checkbox"
+                    checked={finalizeConfirmOk}
+                    onChange={(e) =>
+                      setFinalizeShortSig(e.target.checked ? finalizeSig : null)
+                    }
+                    className="mt-0.5"
+                  />
+                  <span>
+                    {shortfallConfirmLabel(
+                      finalizeShortLines,
+                      finalizing.origin?.name
+                    )}
+                  </span>
+                </label>
+              </div>
+            )}
             <div className="mt-6 flex justify-end gap-2">
               <button
                 onClick={() => setFinalizing(null)}
@@ -2806,7 +2984,10 @@ export default function TransfersPage() {
               </button>
               <button
                 onClick={handleFinalize}
-                disabled={finalizeSubmitting}
+                disabled={
+                  finalizeSubmitting ||
+                  (finalizeShortLines.length > 0 && !finalizeConfirmOk)
+                }
                 className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
               >
                 Finalize
