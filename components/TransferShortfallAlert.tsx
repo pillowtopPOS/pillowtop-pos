@@ -370,12 +370,15 @@ export default function TransferShortfallAlert() {
               key={it.shortfall_id}
               className="rounded-md border border-slate-200 p-3"
             >
-              <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="truncate text-slate-800">
+              <div className="flex items-start justify-between gap-2 text-sm">
+                <span
+                  className="line-clamp-2 min-w-0 flex-1 text-slate-800"
+                  title={it.item_name ?? "Item"}
+                >
                   {it.item_name ?? "Item"}
-                  <span className="ml-1 text-slate-400">
-                    ×{it.quantity}
-                  </span>
+                </span>
+                <span className="shrink-0 text-slate-400">
+                  ×{it.quantity}
                 </span>
                 {it.reference_code && (
                   <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
