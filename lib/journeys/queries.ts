@@ -12,6 +12,7 @@ import {
   getSessionContext,
   invalidateSessionContext,
 } from "@/lib/session/sessionContext";
+import { storeWallClockToUtcIso } from "@/lib/delivery/availability";
 import {
   orderFulfillmentFromLines,
   pickupShortOnly,
@@ -2001,6 +2002,53 @@ export async function recordPayment(
   return { paymentEventId: data as string, outcome };
 }
 
+// The checkout's deposit follow-up picker produces a naive wall time
+// ("2026-12-24T10:00") meant in the ORDER'S store timezone — but
+// derive_journey_state casts naive strings in the DB session zone
+// (UTC), shifting every picked time by the store's UTC offset.
+// Convert to a real instant here, once, so every caller gets the same
+// semantics. Resolution: the journey's store timezone, else the
+// company business_timezone (same pick as fetchDeliveryCutoffContext).
+// Fail-soft: an unparseable value or an unresolvable timezone sends
+// the original string — checkout is never blocked — after one warn.
+let followUpTzWarned = false;
+async function followUpDueAtToUtc(
+  local: string,
+  journeyId: string
+): Promise<string> {
+  try {
+    const supabase = createClient();
+    const [ctx, journeyRes] = await Promise.all([
+      getSessionContext(),
+      supabase
+        .from("sleep_journeys")
+        .select("store_id")
+        .eq("id", journeyId)
+        .maybeSingle(),
+    ]);
+    const storeId = (journeyRes.data as { store_id?: string } | null)
+      ?.store_id;
+    const iso = storeWallClockToUtcIso(
+      local,
+      storeId
+        ? ctx?.stores.find((s) => s.id === storeId)?.timezone
+        : null,
+      ctx?.company?.business_timezone
+    );
+    if (iso) return iso;
+  } catch {
+    // Fall through to the raw passthrough below.
+  }
+  if (!followUpTzWarned) {
+    followUpTzWarned = true;
+    console.warn(
+      "[recordPaymentEvent] follow_up_due_at sent unconverted: " +
+        "could not resolve the order store's timezone"
+    );
+  }
+  return local;
+}
+
 export async function recordPaymentEvent(options: {
   journeyId: string;
   amount: number;
@@ -2030,7 +2078,10 @@ export async function recordPaymentEvent(options: {
   };
 
   if (options.followUpDueAt) {
-    eventData.follow_up_due_at = options.followUpDueAt;
+    eventData.follow_up_due_at = await followUpDueAtToUtc(
+      options.followUpDueAt,
+      options.journeyId
+    );
   }
   if (options.reference) {
     eventData.reference = options.reference;

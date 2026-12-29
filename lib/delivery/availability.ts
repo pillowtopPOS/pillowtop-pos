@@ -120,6 +120,81 @@ export function zonedTimeToUtcMs(
 }
 
 /**
+ * A naive datetime-local wall time ("2026-12-24T10:00") converted to a
+ * UTC instant ISO string, interpreted in `timezone`. The checkout
+ * follow-up picker produces these naive strings and the server casts
+ * them in the DB session zone (UTC) — callers must send the instant.
+ *
+ * DST edges (deterministic, documented):
+ *   - Spring-forward gap (02:30 on the March change day does not
+ *     exist): the FIRST valid instant after the requested wall time —
+ *     a reminder may arrive late, never early.
+ *   - Fall-back overlap (01:30 happens twice): the EARLIER of the two
+ *     occurrences (zonedTimeToUtcMs already resolves that way).
+ * Empty input returns null so the caller's default path still applies;
+ * unparseable input or an unusable timezone also returns null — this
+ * function never throws.
+ */
+export function wallClockToUtcIso(
+  dateTimeLocal: string | null | undefined,
+  timezone: string | null | undefined
+): string | null {
+  if (!dateTimeLocal || !timezone) return null;
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec(
+    dateTimeLocal.trim()
+  );
+  if (!m) return null;
+  const dateIso = m[1];
+  const hh = Number(m[2]);
+  const mm = Number(m[3]);
+  if (hh > 23 || mm > 59) return null;
+  // Date.parse normalizes impossible dates (Feb 30 -> Mar 2); reject
+  // them by round-tripping the components through Date.UTC instead.
+  const [y, mo, da] = dateIso.split("-").map(Number);
+  const check = new Date(Date.UTC(y, mo - 1, da));
+  if (
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== mo - 1 ||
+    check.getUTCDate() !== da
+  ) {
+    return null;
+  }
+  const reqWall = Date.UTC(y, mo - 1, da) + (hh * 60 + mm) * 60_000;
+  let ms = zonedTimeToUtcMs(dateIso, hh * 60 + mm, timezone);
+  if (ms === null) return null;
+  // Gap walk: when the requested wall time does not exist, the zoned
+  // wall clock at `ms` sits below the request (the helper lands on the
+  // last instant before the gap). Step forward until the wall clock
+  // reaches or passes it — three hours covers every real-world gap.
+  for (let i = 0; i < 180; i++) {
+    const z = zonedNow(new Date(ms), timezone);
+    if (!z) return null;
+    const wall =
+      Date.parse(`${z.dateIso}T00:00:00Z`) + z.minutes * 60_000;
+    if (wall >= reqWall) return new Date(ms).toISOString();
+    ms += 60_000;
+  }
+  return null;
+}
+
+/**
+ * wallClockToUtcIso with the store-then-company timezone fallback the
+ * app uses everywhere (stores.timezone ?? companies.business_timezone).
+ * Null when neither resolves — the caller decides whether to send the
+ * raw value or drop it.
+ */
+export function storeWallClockToUtcIso(
+  dateTimeLocal: string | null | undefined,
+  storeTimezone: string | null | undefined,
+  companyTimezone: string | null | undefined
+): string | null {
+  return wallClockToUtcIso(
+    dateTimeLocal,
+    storeTimezone || companyTimezone || null
+  );
+}
+
+/**
  * The earliest bookable delivery date for the company, computed the
  * same way as get_earliest_bookable_date: business today + 1, or
  * today + 2 once the cutoff time has passed in the company timezone.

@@ -53,6 +53,7 @@ import {
   type CustomerListItem,
 } from "@/lib/customers/api";
 import { formatShipToLine } from "@/lib/customers/shipTo";
+import { getCompanyTimezoneCached } from "@/lib/delivery/contacts";
 import AddressFinder from "@/components/AddressFinder";
 
 const PAYMENT_METHODS = [
@@ -254,6 +255,9 @@ export default function NewJourneyPage() {
   });
   const [savedAddresses, setSavedAddresses] = useState<CustomerAddress[]>([]);
   const [shipToSubmitError, setShipToSubmitError] = useState<string | null>(null);
+  // Company business timezone, only to label the deposit follow-up
+  // picker when the chosen store has no override of its own.
+  const [companyTz, setCompanyTz] = useState<string | null>(null);
 
   useEffect(() => {
     const supabase = createClient();
@@ -275,6 +279,7 @@ export default function NewJourneyPage() {
         setAssignedEmployeeId(defaultAssigneeId(me ?? null));
         setLoading(false);
       });
+      getCompanyTimezoneCached().then((tz) => setCompanyTz(tz));
     });
   }, [router]);
 
@@ -292,6 +297,26 @@ export default function NewJourneyPage() {
       ),
     [stores, storeId, fulfillmentType]
   );
+
+  // The deposit follow-up picker means the ORDER store's clock, not
+  // the browser's — say so, with the zone's name when it is cheap.
+  const orderStoreTz =
+    stores.find((s) => s.id === storeId)?.timezone ?? companyTz;
+  const followUpTzLabel = (() => {
+    if (!orderStoreTz) return "store time";
+    try {
+      return (
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: orderStoreTz,
+          timeZoneName: "longGeneric",
+        })
+          .formatToParts(new Date())
+          .find((p) => p.type === "timeZoneName")?.value ?? "store time"
+      );
+    } catch {
+      return "store time";
+    }
+  })();
 
   // All-locations availability + in-transit arrivals, batched once per
   // distinct product set (not per line item or keystroke).
@@ -2523,7 +2548,7 @@ export default function NewJourneyPage() {
 
             {effectivePaid > 0 && effectivePaid < total && (
               <div className="rounded-md bg-amber-50 p-3 text-sm text-amber-700">
-                Balance due: <strong>${balance.toFixed(2)}</strong>. This is a deposit - the journey will land in Quoted. Set a follow-up date:
+                Balance due: <strong>${balance.toFixed(2)}</strong>. This is a deposit - the journey will land in Quoted. Set a follow-up date ({followUpTzLabel}):
                 <input
                   type="datetime-local"
                   value={purchase.followUpDueAt}
