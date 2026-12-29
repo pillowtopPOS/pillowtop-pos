@@ -23,6 +23,18 @@ import SplitPaymentPlanner, {
   type SplitPlan,
 } from "@/components/SplitPaymentPlanner";
 import { splitIdempotencyKey } from "@/lib/payments/split";
+import {
+  applyCheckoutStage,
+  bumpPaymentAttempt,
+  freshCheckoutProgress,
+  isOrderLocked,
+  orderBannerText,
+  paymentIntentId,
+  paymentKeyFor,
+  splitRunId,
+  type CheckoutProgress,
+  type CheckoutStage,
+} from "@/lib/journeys/checkoutProgress";
 import type { CreateJourneyInput } from "@/lib/journeys/queries";
 import ProductPicker, { type ProductSelection } from "@/components/ProductPicker";
 import { fetchProductAvailabilityByLocation, type LocationAvailability } from "@/lib/inventory/queries";
@@ -196,6 +208,13 @@ export default function NewJourneyPage() {
     };
   } | null>(null);
   const [splitRetryMethod, setSplitRetryMethod] = useState("");
+  // Resumable checkout: which createJourney stages already landed on
+  // the server. A retry after a failure (or after cancelling the
+  // deposit-exception dialog) reuses them instead of minting a second
+  // customer and journey. progressRef is the copy the async submit
+  // updates; the tick re-renders the lock and banner after it changes.
+  const progressRef = useRef<CheckoutProgress>(freshCheckoutProgress());
+  const [, setProgressTick] = useState(0);
   const [step, setStep] = useState<0 | 1 | 2 | 3>(0);
 
   const [mode, setMode] = useState<"quote" | "purchase" | null>(null);
@@ -776,6 +795,23 @@ export default function NewJourneyPage() {
     setLineItems((prev) => prev.filter((item) => item.id !== id));
   }
 
+  function noteCheckoutStage(
+    stage: CheckoutStage,
+    ids: {
+      customerId?: string;
+      journeyId?: string;
+      journeyNumber?: string | null;
+    }
+  ) {
+    progressRef.current = applyCheckoutStage(progressRef.current, stage, ids);
+    setProgressTick((t) => t + 1);
+  }
+
+  function resetCheckoutProgress() {
+    progressRef.current = freshCheckoutProgress();
+    setProgressTick((t) => t + 1);
+  }
+
   async function performSubmit() {
     setSaving(true);
     setError(null);
@@ -828,7 +864,10 @@ export default function NewJourneyPage() {
     let journeyId: string | undefined;
 
     try {
-      const result = await createJourney(input);
+      const result = await createJourney(input, {
+        resume: progressRef.current,
+        onStage: noteCheckoutStage,
+      });
       journeyId = result.journeyId;
 
       // Post-order extras (contact person, ship-to) must never fail the
@@ -878,6 +917,7 @@ export default function NewJourneyPage() {
       }
 
       if (mode === "quote") {
+        resetCheckoutProgress();
         router.push("/board");
         return;
       }
@@ -891,7 +931,10 @@ export default function NewJourneyPage() {
           );
           return;
         }
-        const splitId = crypto.randomUUID();
+        // Derived from the journey and the plan — not a fresh UUID per
+        // click — so a retried submit reuses the same per-part keys
+        // while an edited plan gets new ones.
+        const splitId = splitRunId(journeyId, JSON.stringify(splitPlan.parts));
         setSplitRun({
           journeyId,
           splitId,
@@ -901,6 +944,7 @@ export default function NewJourneyPage() {
         });
         const done = await recordSplit(journeyId, splitPlan, splitId, 0);
         if (done === "done") {
+          resetCheckoutProgress();
           router.push("/board");
           return;
         }
@@ -910,23 +954,37 @@ export default function NewJourneyPage() {
       }
 
       const paid = parseFloat(purchase.paymentAmount) || 0;
-      const idempotencyKey = crypto.randomUUID();
+      // Stable per journey and intent: a retried submit of the same
+      // payment dedupes server-side; a changed amount/method/follow-up
+      // is a different intent with a different key.
+      const intentId = paymentIntentId({
+        amountCents: Math.round(paid * 100),
+        method: purchase.paymentMethod,
+        followUpDueAt: purchase.followUpDueAt || undefined,
+      });
+      const keyed = paymentKeyFor(progressRef.current, journeyId, intentId);
+      progressRef.current = keyed.progress;
       const outcome = paymentOutcomeForMethod(purchase.paymentMethod);
 
       const paymentEventId = await recordPaymentEvent({
         journeyId,
         amount: paid,
         paymentMethod: purchase.paymentMethod,
-        idempotencyKey,
+        idempotencyKey: keyed.key,
         outcome,
         followUpDueAt: purchase.followUpDueAt,
       });
 
       if (outcome === "SUCCEEDED") {
+        resetCheckoutProgress();
         router.push("/board");
         return;
       }
 
+      // The outcome was recorded: submitting the same intent again is a
+      // deliberate new attempt, so it must get a fresh key (the split
+      // -aN convention).
+      progressRef.current = bumpPaymentAttempt(progressRef.current, intentId);
       setCreated({
         journeyId,
         paymentEventId,
@@ -1023,22 +1081,40 @@ export default function NewJourneyPage() {
     if (!pendingDepositException?.requestId) return;
     setSaving(true);
     const splitIndex = pendingDepositException.splitIndex;
+    // Approving the exception and recording is the same payment intent
+    // as the rejected attempt, so it reuses its key (a split part
+    // likewise keeps its stable part key).
+    const intentId =
+      splitIndex == null
+        ? paymentIntentId({
+            amountCents: Math.round(pendingDepositException.amount * 100),
+            method: pendingDepositException.method,
+            followUpDueAt: purchase.followUpDueAt || undefined,
+          })
+        : null;
+    let idempotencyKey: string;
+    if (splitIndex != null && splitRun) {
+      idempotencyKey = splitIdempotencyKey(
+        splitRun.splitId,
+        splitIndex,
+        splitRun.attempts[splitIndex] ?? 1
+      );
+    } else {
+      const keyed = paymentKeyFor(
+        progressRef.current,
+        pendingDepositException.journeyId,
+        intentId!
+      );
+      progressRef.current = keyed.progress;
+      idempotencyKey = keyed.key;
+    }
     try {
       const outcome = paymentOutcomeForMethod(pendingDepositException.method);
       const paymentEventId = await recordPaymentEvent({
         journeyId: pendingDepositException.journeyId,
         amount: pendingDepositException.amount,
         paymentMethod: pendingDepositException.method,
-        // A split part keeps its stable key: approving the exception and
-        // recording is still the same part.
-        idempotencyKey:
-          splitIndex != null && splitRun
-            ? splitIdempotencyKey(
-                splitRun.splitId,
-                splitIndex,
-                splitRun.attempts[splitIndex] ?? 1
-              )
-            : crypto.randomUUID(),
+        idempotencyKey,
         outcome,
         followUpDueAt: purchase.followUpDueAt,
         depositApprovalId: pendingDepositException.requestId,
@@ -1060,6 +1136,7 @@ export default function NewJourneyPage() {
             splitRun.attempts
           );
           if (done === "done") {
+            resetCheckoutProgress();
             router.push("/board");
           }
           return;
@@ -1083,10 +1160,17 @@ export default function NewJourneyPage() {
       }
 
       if (outcome === "SUCCEEDED") {
+        resetCheckoutProgress();
         router.push("/board");
         return;
       }
 
+      if (intentId) {
+        progressRef.current = bumpPaymentAttempt(
+          progressRef.current,
+          intentId
+        );
+      }
       setCreated({
         journeyId: pendingDepositException.journeyId,
         paymentEventId,
@@ -1134,7 +1218,10 @@ export default function NewJourneyPage() {
         index,
         attempts
       );
-      if (done === "done") router.push("/board");
+      if (done === "done") {
+        resetCheckoutProgress();
+        router.push("/board");
+      }
     } finally {
       setSaving(false);
     }
@@ -1157,7 +1244,10 @@ export default function NewJourneyPage() {
           index + 1,
           splitRun.attempts
         );
-        if (done === "done") router.push("/board");
+        if (done === "done") {
+          resetCheckoutProgress();
+          router.push("/board");
+        }
       } else {
         setSplitRun((prev) =>
           prev
@@ -1179,6 +1269,7 @@ export default function NewJourneyPage() {
     try {
       await reconcilePayment(created.paymentEventId, newOutcome);
       if (newOutcome === "SUCCEEDED") {
+        resetCheckoutProgress();
         router.push("/board");
       } else {
         setCreated({ ...created, outcome: newOutcome });
@@ -1366,6 +1457,10 @@ export default function NewJourneyPage() {
   }
 
   const paid = parseFloat(purchase.paymentAmount) || 0;
+  // Once the order's line items exist on the server the customer
+  // section and the cart are read-only — the saved order is finished
+  // from the payment step or opened on the board, not rewritten here.
+  const orderLocked = isOrderLocked(progressRef.current);
   // In split mode the deposit banner keys off the split total, which is
   // what actually gets collected now.
   const effectivePaid =
@@ -1391,12 +1486,33 @@ export default function NewJourneyPage() {
           </p>
         )}
 
+        {orderLocked && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-brand-200 bg-brand-50 px-3 py-2 text-sm text-brand-800">
+            <span>{orderBannerText(progressRef.current)}</span>
+            <button
+              type="button"
+              onClick={() =>
+                router.push(`/board?journey=${progressRef.current.journeyId}`)
+              }
+              className="shrink-0 rounded-md border border-brand-300 bg-white px-2.5 py-1 text-xs font-medium text-brand-700 hover:bg-brand-100"
+            >
+              Open order
+            </button>
+          </div>
+        )}
+
         {step === 0 && (
           <div className="space-y-4">
             <p className="text-sm text-slate-600">What are you creating?</p>
             <div className="grid grid-cols-2 gap-4">
               <button
                 onClick={() => {
+                  // A saved (or half-saved) order resumes, never resets:
+                  // resetting here would orphan the journey already on
+                  // the server.
+                  if (!progressRef.current.journeyId) {
+                    resetCheckoutProgress();
+                  }
                   setMode("quote");
                   setStep(1);
                 }}
@@ -1409,6 +1525,9 @@ export default function NewJourneyPage() {
               </button>
               <button
                 onClick={() => {
+                  if (!progressRef.current.journeyId) {
+                    resetCheckoutProgress();
+                  }
                   setMode("purchase");
                   setStep(1);
                 }}
@@ -1427,6 +1546,13 @@ export default function NewJourneyPage() {
           <div className="space-y-4">
             <h2 className="text-sm font-semibold text-slate-700">Customer</h2>
 
+            {/* Once the order's items are saved the customer section is
+                read-only — the fieldset disables every control inside
+                (search, fields, match buttons, contact, address). */}
+            <fieldset
+              disabled={orderLocked}
+              className="m-0 min-w-0 space-y-4 border-0 p-0"
+            >
             {!selectedCustomer && (
               <div className="relative">
                 <label className="block text-sm font-medium text-slate-700">
@@ -1854,6 +1980,7 @@ export default function NewJourneyPage() {
                 )}
               </>
             )}
+            </fieldset>
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setStep(0)}
@@ -1889,6 +2016,12 @@ export default function NewJourneyPage() {
           <div className="space-y-4">
             <h2 className="text-sm font-semibold text-slate-700">Line Items</h2>
 
+            {/* Locked after itemsSaved: the cart, store, fulfillment,
+                ship-to and assignee all describe the saved order. */}
+            <fieldset
+              disabled={orderLocked}
+              className="m-0 min-w-0 space-y-4 border-0 p-0"
+            >
             <ProductPicker
               storeId={inventoryStoreId}
               onSelect={addLineItem}
@@ -2292,6 +2425,7 @@ export default function NewJourneyPage() {
                 ))}
               </select>
             </div>
+            </fieldset>
             <div className="flex justify-end gap-2">
               <button
                 onClick={() => setStep(1)}
@@ -2507,7 +2641,10 @@ export default function NewJourneyPage() {
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={() => router.push("/board")}
+                  onClick={() => {
+                    resetCheckoutProgress();
+                    router.push("/board");
+                  }}
                   className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
                   Done - keep recorded parts

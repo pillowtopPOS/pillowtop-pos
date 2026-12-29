@@ -1732,9 +1732,32 @@ export type CreateJourneyInput = QuoteCreateInput | PurchaseCreateInput;
 
 export type CreateJourneyResult = {
   journeyId: string;
+  customerId: string;
   // Set when the optional contact person could not be saved. The order
   // itself always succeeds; the caller surfaces this as a notice.
   contactWarning: string | null;
+};
+
+export type CreateJourneyHooks = {
+  // Ids/flags from an earlier attempt: completed stages are skipped
+  // instead of re-run, so a retry never mints a second customer or
+  // journey.
+  resume?: {
+    customerId?: string | null;
+    journeyId?: string | null;
+    itemsSaved?: boolean;
+    quoteEventSaved?: boolean;
+  };
+  // Called after each stage lands; the caller records it so a retry
+  // after a failure can resume.
+  onStage?: (
+    stage: "customer" | "journey" | "items" | "quoteEvent",
+    ids: {
+      customerId?: string;
+      journeyId?: string;
+      journeyNumber?: string | null;
+    }
+  ) => void;
 };
 
 // Repeat customer: diff the form values against the stored row and
@@ -1803,7 +1826,10 @@ export async function syncRepeatCustomerFields(
   }
 }
 
-export async function createJourney(input: CreateJourneyInput): Promise<CreateJourneyResult> {
+export async function createJourney(
+  input: CreateJourneyInput,
+  hooks?: CreateJourneyHooks
+): Promise<CreateJourneyResult> {
   const supabase = createClient();
 
   const {
@@ -1815,7 +1841,7 @@ export async function createJourney(input: CreateJourneyInput): Promise<CreateJo
     throw new Error("Not authenticated");
   }
 
-  let customerId = input.customerId ?? null;
+  let customerId = hooks?.resume?.customerId ?? input.customerId ?? null;
 
   if (customerId) {
     await syncRepeatCustomerFields(supabase, customerId, input.customer);
@@ -1846,53 +1872,66 @@ export async function createJourney(input: CreateJourneyInput): Promise<CreateJo
       throw new Error(customerError.message);
     }
   }
+  hooks?.onStage?.("customer", { customerId });
 
-  const firstItem = input.lineItems[0];
-  const firstProductId = firstItem?.productId ?? null;
+  let journeyId = hooks?.resume?.journeyId ?? null;
+  if (!journeyId) {
+    const firstItem = input.lineItems[0];
+    const firstProductId = firstItem?.productId ?? null;
 
-  // S2: the order-level type follows the lines when they agree — an
-  // all-pickup order writes 'pickup', all-delivery writes 'delivery';
-  // a mixed order keeps the form's select as the default group.
-  const orderFulfillment = orderFulfillmentFromLines({
-    requested: input.fulfillmentType ?? "delivery",
-    lines: input.lineItems,
-  });
+    // S2: the order-level type follows the lines when they agree — an
+    // all-pickup order writes 'pickup', all-delivery writes 'delivery';
+    // a mixed order keeps the form's select as the default group.
+    const orderFulfillment = orderFulfillmentFromLines({
+      requested: input.fulfillmentType ?? "delivery",
+      lines: input.lineItems,
+    });
 
-  const { data: journey, error: journeyError } = await supabase
-    .from("sleep_journeys")
-    .insert({
-      customer_id: customerId,
-      store_id: input.storeId,
-      assigned_employee_id: input.assignedEmployeeId,
-      product_id: firstProductId,
-      product_summary: firstItem?.itemName ?? null,
-      fulfillment_type: orderFulfillment,
-    })
-    .select("id")
-    .single();
+    const { data: journey, error: journeyError } = await supabase
+      .from("sleep_journeys")
+      .insert({
+        customer_id: customerId,
+        store_id: input.storeId,
+        assigned_employee_id: input.assignedEmployeeId,
+        product_id: firstProductId,
+        product_summary: firstItem?.itemName ?? null,
+        fulfillment_type: orderFulfillment,
+      })
+      .select("id, journey_number")
+      .single();
 
-  if (journeyError || !journey) {
-    throw new Error(journeyError?.message ?? "Failed to create journey");
+    if (journeyError || !journey) {
+      throw new Error(journeyError?.message ?? "Failed to create journey");
+    }
+    journeyId = (journey as { id: string; journey_number?: string | null }).id;
+    hooks?.onStage?.("journey", {
+      journeyId,
+      journeyNumber:
+        (journey as { journey_number?: string | null }).journey_number ?? null,
+    });
   }
 
-  if (input.lineItems.length > 0) {
-    const { error: itemsError } = await supabase
-      .from("journey_line_items")
-      .insert(
-        input.lineItems.map((item) => ({
-          journey_id: journey.id,
-          product_id: item.productId,
-          item_name: item.itemName,
-          quantity: item.quantity,
-          unit_price: item.unitPrice,
-          fulfillment_type_override: item.fulfillmentTypeOverride ?? null,
-          pickup_location_id: item.pickupLocationId ?? null,
-        }))
-      );
+  if (!hooks?.resume?.itemsSaved) {
+    if (input.lineItems.length > 0) {
+      const { error: itemsError } = await supabase
+        .from("journey_line_items")
+        .insert(
+          input.lineItems.map((item) => ({
+            journey_id: journeyId,
+            product_id: item.productId,
+            item_name: item.itemName,
+            quantity: item.quantity,
+            unit_price: item.unitPrice,
+            fulfillment_type_override: item.fulfillmentTypeOverride ?? null,
+            pickup_location_id: item.pickupLocationId ?? null,
+          }))
+        );
 
-    if (itemsError) {
-      throw new Error(itemsError.message);
+      if (itemsError) {
+        throw new Error(itemsError.message);
+      }
     }
+    hooks?.onStage?.("items", {});
   }
 
   const total = input.lineItems.reduce(
@@ -1900,15 +1939,16 @@ export async function createJourney(input: CreateJourneyInput): Promise<CreateJo
     0
   );
 
-  if (input.mode === "quote") {
+  if (input.mode === "quote" && !hooks?.resume?.quoteEventSaved) {
     await recordJourneyEvent(
-      journey.id,
+      journeyId,
       "quote_sent",
       {
         amount: total,
         notes: input.quoteNotes,
       }
     );
+    hooks?.onStage?.("quoteEvent", {});
   }
 
   // Optional company contact person. Runs last so a failure here can
@@ -1943,7 +1983,7 @@ export async function createJourney(input: CreateJourneyInput): Promise<CreateJo
     }
   }
 
-  return { journeyId: journey.id, contactWarning };
+  return { journeyId, customerId, contactWarning };
 }
 
 export type PaymentOutcome =
