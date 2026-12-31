@@ -26,6 +26,7 @@ import { splitIdempotencyKey } from "@/lib/payments/split";
 import {
   applyCheckoutStage,
   bumpPaymentAttempt,
+  ensureCheckoutIds,
   freshCheckoutProgress,
   isOrderLocked,
   orderBannerText,
@@ -864,6 +865,10 @@ export default function NewJourneyPage() {
     let journeyId: string | undefined;
 
     try {
+      // Reserve this checkout's customer/journey ids before the RPC so a
+      // retry resubmits them and create_order's idempotency returns the
+      // same order instead of a duplicate.
+      progressRef.current = ensureCheckoutIds(progressRef.current);
       const result = await createJourney(input, {
         resume: progressRef.current,
         onStage: noteCheckoutStage,

@@ -14,10 +14,11 @@ import {
 } from "@/lib/session/sessionContext";
 import { storeWallClockToUtcIso } from "@/lib/delivery/availability";
 import {
-  orderFulfillmentFromLines,
   pickupShortOnly,
   pickupShortNoticeText,
 } from "./fulfillmentGroups";
+import { buildCreateOrderInput } from "./createOrderInput";
+import type { CheckoutProgress } from "./checkoutProgress";
 
 export type JourneyWithDetails = {
   id: string;
@@ -1739,17 +1740,14 @@ export type CreateJourneyResult = {
 };
 
 export type CreateJourneyHooks = {
-  // Ids/flags from an earlier attempt: completed stages are skipped
-  // instead of re-run, so a retry never mints a second customer or
-  // journey.
-  resume?: {
-    customerId?: string | null;
-    journeyId?: string | null;
-    itemsSaved?: boolean;
-    quoteEventSaved?: boolean;
-  };
+  // The checkout's progress. Its planned ids are the client-minted row
+  // ids the create_order RPC keys idempotency on, so a retry after a
+  // lost response resubmits the same journey id and gets the existing
+  // order back instead of a duplicate.
+  resume?: CheckoutProgress;
   // Called after each stage lands; the caller records it so a retry
-  // after a failure can resume.
+  // after a failure can resume. With the single-RPC order the stages all
+  // land together, so they are reported together.
   onStage?: (
     stage: "customer" | "journey" | "items" | "quoteEvent",
     ids: {
@@ -1763,8 +1761,9 @@ export type CreateJourneyHooks = {
 // Repeat customer: diff the form values against the stored row and
 // write back only what changed. Scalars in one update; the address
 // goes through updateCustomerAddress so its error handling and the
-// m036 trigger apply. Exported so tests can exercise the exact
-// write-back createJourney performs.
+// m036 trigger apply. The create_order RPC (m219) now performs this
+// write-back inside the order transaction; this stays exported so
+// tests can exercise the exact rules it mirrors.
 export async function syncRepeatCustomerFields(
   supabase: ReturnType<typeof createClient>,
   customerId: string,
@@ -1841,113 +1840,38 @@ export async function createJourney(
     throw new Error("Not authenticated");
   }
 
-  let customerId = hooks?.resume?.customerId ?? input.customerId ?? null;
+  // One RPC: the customer upsert, journey, line items and quote event
+  // commit or roll back together (m219). p_input carries the planned row
+  // ids minted once per checkout, so a retry after a lost response hits
+  // the function's idempotency and returns the existing order.
+  const p_input = buildCreateOrderInput(input, {
+    plannedCustomerId: hooks?.resume?.plannedCustomerId ?? null,
+    plannedJourneyId: hooks?.resume?.plannedJourneyId ?? null,
+  });
 
-  if (customerId) {
-    await syncRepeatCustomerFields(supabase, customerId, input.customer);
-  } else {
-    customerId = crypto.randomUUID();
+  const { data, error } = await (supabase.rpc as any)("create_order", {
+    p_input,
+  });
+  if (error) throw new Error(error.message);
 
-    const isCompany = input.customer.isCompany === true;
-    const companyName = input.customer.companyName?.trim() || "";
-    const { error: customerError } = await supabase.from("customers").insert({
-      id: customerId,
-      first_name: isCompany ? companyName || input.customer.firstName : input.customer.firstName,
-      last_name: isCompany ? "" : input.customer.lastName,
-      ...(isCompany
-        ? { is_company: true, company_name: companyName || null }
-        : {}),
-      phone: input.customer.phone,
-      phone2: input.customer.phone2?.trim() || null,
-      email: input.customer.email,
-      referral_source: input.customer.referralSource || null,
-      street_address: input.customer.streetAddress ?? null,
-      street_address_line_2: input.customer.streetAddressLine2 ?? null,
-      city: input.customer.city ?? null,
-      state: input.customer.state ?? null,
-      zip_code: input.customer.zipCode ?? null,
-    });
+  const order = data as {
+    journey_id: string;
+    journey_number: string | null;
+    customer_id: string;
+    already_existed: boolean;
+  };
+  const customerId = order.customer_id;
+  const journeyId = order.journey_id;
 
-    if (customerError) {
-      throw new Error(customerError.message);
-    }
-  }
+  // The transaction covered every stage; report them together so the
+  // page's lock and banner reflect the committed order.
   hooks?.onStage?.("customer", { customerId });
-
-  let journeyId = hooks?.resume?.journeyId ?? null;
-  if (!journeyId) {
-    const firstItem = input.lineItems[0];
-    const firstProductId = firstItem?.productId ?? null;
-
-    // S2: the order-level type follows the lines when they agree — an
-    // all-pickup order writes 'pickup', all-delivery writes 'delivery';
-    // a mixed order keeps the form's select as the default group.
-    const orderFulfillment = orderFulfillmentFromLines({
-      requested: input.fulfillmentType ?? "delivery",
-      lines: input.lineItems,
-    });
-
-    const { data: journey, error: journeyError } = await supabase
-      .from("sleep_journeys")
-      .insert({
-        customer_id: customerId,
-        store_id: input.storeId,
-        assigned_employee_id: input.assignedEmployeeId,
-        product_id: firstProductId,
-        product_summary: firstItem?.itemName ?? null,
-        fulfillment_type: orderFulfillment,
-      })
-      .select("id, journey_number")
-      .single();
-
-    if (journeyError || !journey) {
-      throw new Error(journeyError?.message ?? "Failed to create journey");
-    }
-    journeyId = (journey as { id: string; journey_number?: string | null }).id;
-    hooks?.onStage?.("journey", {
-      journeyId,
-      journeyNumber:
-        (journey as { journey_number?: string | null }).journey_number ?? null,
-    });
-  }
-
-  if (!hooks?.resume?.itemsSaved) {
-    if (input.lineItems.length > 0) {
-      const { error: itemsError } = await supabase
-        .from("journey_line_items")
-        .insert(
-          input.lineItems.map((item) => ({
-            journey_id: journeyId,
-            product_id: item.productId,
-            item_name: item.itemName,
-            quantity: item.quantity,
-            unit_price: item.unitPrice,
-            fulfillment_type_override: item.fulfillmentTypeOverride ?? null,
-            pickup_location_id: item.pickupLocationId ?? null,
-          }))
-        );
-
-      if (itemsError) {
-        throw new Error(itemsError.message);
-      }
-    }
-    hooks?.onStage?.("items", {});
-  }
-
-  const total = input.lineItems.reduce(
-    (sum, item) => sum + item.quantity * item.unitPrice,
-    0
-  );
-
-  if (input.mode === "quote" && !hooks?.resume?.quoteEventSaved) {
-    await recordJourneyEvent(
-      journeyId,
-      "quote_sent",
-      {
-        amount: total,
-        notes: input.quoteNotes,
-      }
-    );
+  hooks?.onStage?.("journey", {
+    journeyId,
+    journeyNumber: order.journey_number ?? null,
+  });
+  hooks?.onStage?.("items", {});
+  if (input.mode === "quote") {
     hooks?.onStage?.("quoteEvent", {});
   }
 

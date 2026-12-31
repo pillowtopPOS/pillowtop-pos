@@ -1,9 +1,9 @@
-// New-order checkout progress. createJourney performs its writes as
-// separate round trips (customer, journey, line items, quote event),
-// so a failure part-way can leave saved rows behind. Tracking which
-// stages already landed lets a retry RESUME instead of minting a
-// second customer and journey — the failure mode behind the
-// SJ-MS00353/SJ-MS00356 orphans.
+// New-order checkout progress. createJourney now writes the order in a
+// single create_order RPC (m219), so a failure can no longer leave
+// half-built rows behind — but a retry after a lost response must
+// resubmit the SAME client-minted customer and journey ids, which is
+// what the planned* fields hold. The stage flags still drive the
+// read-only lock and the banner once the order exists.
 //
 // Everything here is pure — no React, no Supabase — so the stage logic
 // is unit-testable.
@@ -18,6 +18,12 @@ export type CheckoutProgress = {
   journeyNumber: string | null;
   itemsSaved: boolean;
   quoteEventSaved: boolean;
+  // Client-minted ids reserved for this checkout's customer and journey
+  // rows. Minted once (ensureCheckoutIds) before the first submit and
+  // reused on every retry, so the create_order RPC's idempotency key
+  // survives a lost response.
+  plannedCustomerId: string | null;
+  plannedJourneyId: string | null;
   // One entry per payment intent; attempt > 1 mirrors the split -aN
   // convention for deliberately re-recorded payments.
   paymentKeys: Record<string, { base: string; attempt: number }>;
@@ -30,7 +36,21 @@ export function freshCheckoutProgress(): CheckoutProgress {
     journeyNumber: null,
     itemsSaved: false,
     quoteEventSaved: false,
+    plannedCustomerId: null,
+    plannedJourneyId: null,
     paymentKeys: {},
+  };
+}
+
+// Reserve the order's row ids before the first submit. Idempotent: once
+// minted, retries keep the same pair, and resetCheckoutProgress clears
+// them so the next order gets fresh ids.
+export function ensureCheckoutIds(p: CheckoutProgress): CheckoutProgress {
+  if (p.plannedCustomerId && p.plannedJourneyId) return p;
+  return {
+    ...p,
+    plannedCustomerId: p.plannedCustomerId ?? crypto.randomUUID(),
+    plannedJourneyId: p.plannedJourneyId ?? crypto.randomUUID(),
   };
 }
 

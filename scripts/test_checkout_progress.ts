@@ -6,6 +6,7 @@
 import {
   applyCheckoutStage,
   bumpPaymentAttempt,
+  ensureCheckoutIds,
   freshCheckoutProgress,
   isOrderLocked,
   orderBannerText,
@@ -34,6 +35,45 @@ function check(name: string, ok: boolean, detail = "") {
       p.quoteEventSaved === false
   );
   check("fresh progress is not order-locked", !isOrderLocked(p));
+  check(
+    "fresh progress has no planned ids",
+    p.plannedCustomerId === null && p.plannedJourneyId === null
+  );
+}
+
+// -------- planned ids: minted once, reused on retry --------
+
+{
+  let p = ensureCheckoutIds(freshCheckoutProgress());
+  check(
+    "ensure mints both planned ids",
+    p.plannedCustomerId != null && p.plannedJourneyId != null
+  );
+  const again = ensureCheckoutIds(p);
+  check(
+    "a second ensure keeps the same ids",
+    again.plannedCustomerId === p.plannedCustomerId &&
+      again.plannedJourneyId === p.plannedJourneyId
+  );
+  // The minted ids survive stage applications, so a retried submit
+  // resubmits them and the RPC's idempotency returns the same order.
+  p = applyCheckoutStage(p, "customer", { customerId: p.plannedCustomerId! });
+  p = applyCheckoutStage(p, "journey", {
+    journeyId: p.plannedJourneyId!,
+    journeyNumber: "SJ-MS00001",
+  });
+  const after = ensureCheckoutIds(p);
+  check(
+    "planned ids still match the landed order after retry",
+    after.plannedCustomerId === p.customerId &&
+      after.plannedJourneyId === p.journeyId
+  );
+  // A completed checkout resets: the next order mints fresh ids.
+  const fresh = ensureCheckoutIds(freshCheckoutProgress());
+  check(
+    "a new checkout mints different ids",
+    fresh.plannedJourneyId !== p.plannedJourneyId
+  );
 }
 
 // -------- failure at items insert -> retry reuses ids --------
