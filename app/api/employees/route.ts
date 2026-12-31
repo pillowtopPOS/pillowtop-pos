@@ -1,6 +1,7 @@
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { canAssignRole, isValidRole } from "@/lib/employees/roleRules";
 
 export async function POST(request: NextRequest) {
   const supabase = createClient();
@@ -53,13 +54,31 @@ export async function POST(request: NextRequest) {
 
   const { data: caller } = await admin
     .from("employees")
-    .select("role, home_store_id, stores!inner(company_id)")
+    .select("role, home_store_id, is_active, stores!inner(company_id)")
     .eq("auth_user_id", user.id)
     .single();
 
   if (!caller || (caller.role !== "owner" && caller.role !== "admin")) {
     return NextResponse.json(
       { error: "Only owner or admin can create employees" },
+      { status: 403 }
+    );
+  }
+
+  if (!caller.is_active) {
+    return NextResponse.json(
+      { error: "Your account is inactive" },
+      { status: 403 }
+    );
+  }
+
+  if (!isValidRole(role)) {
+    return NextResponse.json({ error: "Invalid role" }, { status: 400 });
+  }
+
+  if (!canAssignRole(caller.role, role)) {
+    return NextResponse.json(
+      { error: "Only an owner can assign that role" },
       { status: 403 }
     );
   }

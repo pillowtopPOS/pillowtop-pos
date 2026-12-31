@@ -17,6 +17,7 @@ import {
   type Store,
 } from "@/lib/journeys/queries";
 import { ALL_PERMISSIONS } from "@/lib/sleepTrial/permissions";
+import { canAssignRole } from "@/lib/employees/roleRules";
 import { invalidateSessionContext } from "@/lib/session/sessionContext";
 import { createClient } from "@/lib/supabase/client";
 
@@ -488,11 +489,15 @@ export default function EmployeeManagement() {
                   }
                   className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:bg-slate-100 disabled:text-slate-500"
                 >
-                  {roles.map((r) => (
-                    <option key={r} value={r}>
-                      {roleLabel(r)}
-                    </option>
-                  ))}
+                  {roles
+                    .filter((r) =>
+                      canAssignRole(currentEmployee?.role ?? "", r)
+                    )
+                    .map((r) => (
+                      <option key={r} value={r}>
+                        {roleLabel(r)}
+                      </option>
+                    ))}
                 </select>
                 <p className="mt-1 text-xs text-slate-500">
                   {editingId === currentEmployee?.id
